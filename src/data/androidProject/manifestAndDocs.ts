@@ -5,18 +5,17 @@ export const manifestAndDocsFiles: ProjectFile[] = [
     path: 'app/src/main/AndroidManifest.xml',
     category: 'Manifest & Resources',
     language: 'xml',
-    description: 'Android 8–17 compatible manifest with offline network permissions, Nearby Wi-Fi Devices, and specialUse foreground service.',
+    description: 'Clean Android 8–17 manifest (no deprecated extractNativeLibs) with Nearby Wi-Fi Devices, WakeLock, and specialUse foreground service.',
     content: `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Local LAN/hotspot socket access -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
 
-    <!-- Optional LocalOnlyHotspot API (Android 8-12 requires fine location; 13+ uses NEARBY_WIFI_DEVICES) -->
+    <!-- LocalOnlyHotspot: NEARBY_WIFI_DEVICES on API 33+, location on API 26-32 -->
     <uses-permission
         android:name="android.permission.NEARBY_WIFI_DEVICES"
         android:usesPermissionFlags="neverForLocation"
@@ -28,7 +27,6 @@ export const manifestAndDocsFiles: ProjectFile[] = [
         android:name="android.permission.ACCESS_COARSE_LOCATION"
         android:maxSdkVersion="32" />
 
-    <!-- Keep embedded Node.js HTTP/HTTPS & DNS servers alive while screen is locked -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
@@ -72,14 +70,13 @@ export const manifestAndDocsFiles: ProjectFile[] = [
     path: 'app/src/main/res/xml/network_security_config.xml',
     category: 'Manifest & Resources',
     language: 'xml',
-    description: 'Permits loopback IPC traffic and local LAN diagnostic probes without disabling global TLS checks.',
+    description: 'Permits loopback IPC and cleartext LAN diagnostic probes to RFC 1918 hotspot addresses.',
     content: `<?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">127.0.0.1</domain>
         <domain includeSubdomains="false">localhost</domain>
     </domain-config>
-    <!-- Cleartext HTTP probes to RFC1918 hotspot/LAN IPs are executed via java.net.Socket/HttpURLConnection -->
     <base-config cleartextTrafficPermitted="true" />
 </network-security-config>
 `,
@@ -92,7 +89,7 @@ export const manifestAndDocsFiles: ProjectFile[] = [
     content: `<resources>
     <string name="app_name">ElNino Host</string>
     <string name="service_channel_name">Local Host Service</string>
-    <string name="service_channel_desc">Keeps embedded ElNino Node.js HTTP, HTTPS, and DNS diagnostic services active on the local network.</string>
+    <string name="service_channel_desc">Keeps embedded Node.js HTTP, HTTPS, and DNS diagnostic services active on the local network.</string>
 </resources>
 `,
   },
@@ -152,123 +149,121 @@ export const manifestAndDocsFiles: ProjectFile[] = [
     path: 'ANDROID_COMPATIBILITY.md',
     category: 'Documentation',
     language: 'markdown',
-    description: 'Detailed Android 17 (stock unrooted OnePlus 13R) investigation covering DHCP, DNS, privileged ports, local network access, VpnService, and tethering routing.',
-    content: `# Android 17 Compatibility & Networking Investigation (OnePlus 13R, Unrooted)
+    description: 'Stock unrooted Android 17 (OnePlus 13R) networking, DHCP, DNS, local network, VpnService, and tethering findings.',
+    content: `# Android 17 Compatibility — OnePlus 13R (ARM64, Stock, Unrooted)
 
-## 1. Hotspot DHCP Behaviour
-- When Personal Hotspot is enabled on OxygenOS (Android 15–17), \`netd\` / \`tethering\` starts an embedded \`dnsmasq\` instance bound to the downstream AP interface (\`ap0\`, \`swlan0\`, or \`wlan1\`, commonly \`192.168.43.1\` or \`192.168.137.1\` or \`10.x.x.1\`).
-- DHCP leases push the **phone gateway IP** as both default router (Option 3) and DNS server (Option 6) — on **standard UDP/TCP port 53**.
-- **Restriction:** Android exposes **no public API** for third-party apps to change DHCP Option 6, inject custom DNS records into \`dnsmasq\`, or advertise a non-53 DNS port.
+## Hotspot DHCP & DNS Restrictions
+- OxygenOS Personal Hotspot runs an embedded \`dnsmasq\` instance bound to the AP interface (\`ap0\`, \`swlan0\`, or \`wlan1\`).
+- DHCP Option 6 pushes the phone’s gateway IP on **UDP/TCP port 53**.
+- Android exposes no public API to modify DHCP Option 6, inject custom DNS records, or advertise a non-53 DNS port.
 
-## 2. DNS Configuration Restrictions & Port 53
-- Linux/Android enforces \`CAP_NET_BIND_SERVICE\` for all ports \`< 1024\`, and SELinux denies it to \`untrusted_app\` domains.
-- Calling \`DatagramSocket.bind(53)\` or Node \`dgram.bind(53)\` fails with \`EACCES (Permission denied)\`.
-- Even without \`EACCES\`, Android’s own \`dnsmasq\` already holds UDP/TCP port 53 on the hotspot interface (\`EADDRINUSE\`).
-- **What works:** Binding an unprivileged DNS socket (default UDP \`8053\`) and sending raw RFC 1035 DNS queries via \`DnsDiagnosticsEngine\` to verify both \`<hotspot-ip>:53\` (system \`dnsmasq\`) and \`<hotspot-ip>:8053\` (app socket).
+## Privileged Ports (< 1024)
+- \`CAP_NET_BIND_SERVICE\` is stripped from \`untrusted_app\` domains.
+- TCP \`80\`, TCP \`443\`, TCP \`53\`, and UDP \`53\` fail with \`EACCES\`, and port \`53\` also collides with hotspot \`dnsmasq\`.
+- Unprivileged ports (default \`8080\` HTTP, \`8443\` HTTPS, \`8053\` UDP DNS) bind cleanly without root.
 
-## 3. Privileged Ports (80 / 443 vs 8080 / 8443)
-- TCP \`80\` and \`443\` fail with \`EACCES\` on stock unrooted devices.
-- Unprivileged ports \`8080\` (HTTP) and \`8443\` (HTTPS) bind cleanly on \`0.0.0.0\` and are reachable from other devices connected to the hotspot using \`http://<hotspot-ip>:8080/\` and \`https://<hotspot-ip>:8443/\`.
+## VpnService & Tethered Routing
+- \`VpnService\` (\`tun0\`) captures **on-device app traffic only**.
+- Tethered hotspot client traffic traverses kernel forwarding (\`tetherctrl_FORWARD\`, \`oem_fwd\`, BPF offload) and bypasses \`tun0\`.
 
-## 4. Local Network Access (Android 16 / 17)
-- Android enforces stricter local-network permission scoping on newer target SDKs (\`targetSdk 36/37\`).
-- Inbound connections from hotspot peers to a listening server socket (\`0.0.0.0:8080/8443\`) are governed by normal \`INTERNET\` permission and OxygenOS firewall/tethering isolation policies.
-- Note: **AP Client Isolation** on some carrier/enterprise firmware or guest hotspots blocks peer-to-peer traffic between tethered clients, though client-to-gateway (client → phone IP) usually works. Verify from a real second device!
+## Local Network Access & Android 15–17 16 KB Pages
+- Android 15/16/17 devices configured for 16 KB memory pages require native \`.so\` libraries aligned to \`0x4000\`.
+- \`CMakeLists.txt\` links \`libelnino-node-bridge.so\` with \`-Wl,-z,max-page-size=16384\`. Your supplied \`libnode.so\` must also be 16 KB aligned.
+- Android 16/17 tightens local-network access controls; test client-to-gateway reachability from an actual second device on the hotspot.
 
-## 5. VpnService Limitations
-- \`VpnService\` creates a \`tun0\` interface for **on-device app traffic only** (routing via UID/fwmark rules).
-- It **cannot** intercept, inspect, or redirect packets arriving from hotspot-tethered clients.
-
-## 6. Tethered-Device Traffic Routing
-- Packets entering \`ap0\`/\`swlan0\` are handled by kernel forwarding (\`tetherctrl_FORWARD\`, \`oem_fwd\`, BPF tether offload).
-- An unrooted app cannot alter \`ip rule\`, \`iptables\`, \`nftables\`, or eBPF tethering programs.
-
-## 7. Reachability Verification Standard
-This project strictly separates three distinct states and never collapses them:
-1. **Tier 1 — Local Loopback (\`127.0.0.1:<port>\`)**: Confirms Node.js is listening inside the app process.
-2. **Tier 2 — Hotspot/LAN Interface (\`<hotspot-ip>:<port>\`)**: Confirms the socket responds on the AP interface IP from the phone itself (does not prove another device can traverse Wi-Fi/firewall).
-3. **Tier 3 — External Hotspot Client**: Marked **Verified** *only* after an actual HTTP/HTTPS/DNS packet arrives from a **remote IP ≠ phone IP and ≠ 127.0.0.1**.
+## Strict Three-Tier Reachability Model
+1. **Tier 1 — Local Loopback (\`127.0.0.1:<port>\`)**: Confirms a listener is open in this process.
+2. **Tier 2 — Phone Interface IP (\`<hotspot-ip>:<port>\`)**: Confirms binding beyond loopback on the phone itself.
+3. **Tier 3 — External Remote Device**: Verified **only** when a real HTTP/HTTPS/DNS packet arrives from a remote IP different from \`127.0.0.1\` and all phone interface IPs.
+- Self-test results (\`mode: "bridge-selftest"\`) are explicitly flagged and **never** counted as proof that the original ElNino server works.
 `,
   },
   {
     path: 'README.md',
     category: 'Documentation',
     language: 'markdown',
-    description: 'Overview, honest unrooted Android networking limits, and architecture notes.',
-    content: `# ElNino Host (Android / Kotlin / ARM64)
+    description: 'Accurate overview of ElNino Host v2.0.0, strict status reporting, and repo linkage.',
+    content: `# ElNino Host (Kotlin / Jetpack Compose / ARM64)
 
-Native Android application project targeting **OnePlus 13R (ARM64, Android 8.0–17, stock & unrooted)** to host an embedded Node.js HTTP/HTTPS server and run honest DNS/hotspot diagnostics offline.
+Repository: https://github.com/toroidx/ElNinoHost
 
-See:
-- **ANDROID_COMPATIBILITY.md** — full Android 17 DHCP, DNS, port, VpnService, and tethering findings.
-- **BUILD_INSTRUCTIONS.md** — missing dependencies, 16 KB ELF alignment, Gradle build, and real hotspot verification steps.
+Native Android wrapper designed for **OnePlus 13R (Android 17, min Android 8.0, ARM64, stock & unrooted)** to run your unmodified **ElNino Node.js** host offline alongside honest hotspot and DNS diagnostics.
+
+## Key Design Guarantees
+- **No false RUNNING status:** \`android-bridge.js\` reports \`RUNNING\` only after a listener callback confirms bind success. Missing exported functions report \`UNSUPPORTED\`. Missing entry files report \`ERROR\`.
+- **Separate SELF-TEST MODE:** The diagnostic host (\`bridge-selftest.js\`) never silently impersonates ElNino. Every UI card, notification, log line, and \`/health\` response explicitly displays \`SELF-TEST MODE\`.
+- **Nested entry paths supported:** Configure paths like \`tools/host.js\` with path-traversal protection and on-device folder import via Android Storage Access Framework (SAF).
+- **Fail-fast native build:** Gradle/CMake refuses to silently compile a stub APK unless you explicitly pass \`-Pelnino.allowStubBuild=true\`.
+- **Honest 3-tier verification:** Separates Local Loopback, Phone Interface IP, and real External Remote Device traffic.
+
+See **BUILD_INSTRUCTIONS.md** and **ANDROID_COMPATIBILITY.md** for exact setup steps and missing external dependencies.
 `,
   },
   {
     path: 'BUILD_INSTRUCTIONS.md',
     category: 'Documentation',
     language: 'markdown',
-    description: 'Updated Android Studio build guide including missing dependencies checklist, 16 KB ARM64 libnode.so verification, and 3-tier hotspot testing.',
+    description: 'Reproducible build guide listing every missing external dependency, fail-fast stub flag, SAF import, and exact APK build commands.',
     content: `# Build Instructions — ElNino Host
 
-## 1. Missing External Dependencies (Required Before Full APK Runtime)
-These binary/external artifacts cannot be generated inside a source-only export and must be added locally before building the runtime APK:
+## 1. Missing External Dependencies (Required for Functional APK)
+Source-only exports do **not** include compiled native binaries or third-party proprietary/original host files. Supply all items below before producing a functional Node.js APK:
 
-| Dependency | Expected Location | Purpose |
+| Dependency | Location / Tool | Notes |
 | --- | --- | --- |
-| \`libnode.so\` (Node 20/22 LTS, \`arm64-v8a\`) | \`app/src/main/jniLibs/arm64-v8a/libnode.so\` | Embedded offline Node.js runtime |
-| Node.js C/C++ headers (\`node.h\`, etc.) | \`app/src/main/cpp/include/node/\` | Required by CMake to compile \`ELNINO_HAS_LIBNODE=1\` |
-| Gradle Wrapper (\`gradlew\`, \`gradle-wrapper.jar\`) | Root \`ElNinoHost/\` | Generated automatically by Android Studio on sync or via \`gradle wrapper --gradle-version 8.11.1\` |
-| Existing ElNino Node.js host files | \`app/src/main/assets/elnino-host/\` | Unmodified server, DNS, and static assets (falls back to honest \`bridge-selftest.js\` if absent) |
-| Android SDK 36 (or 37) + NDK r27+ + CMake 3.22.1 | Android Studio SDK Manager | Compiles Kotlin/Compose and native JNI bridge |
+| **ARM64 \`libnode.so\`** (Node 20/22 LTS) | \`app/src/main/jniLibs/arm64-v8a/libnode.so\` | Must be compiled for \`arm64-v8a\` with 16 KB ELF alignment (\`LOAD align >= 0x4000\`) |
+| **Node.js C/C++ headers** | \`app/src/main/cpp/include/node/node.h\` (+ companion headers) | Must match the exact version of \`libnode.so\` |
+| **Android SDK (API 36; API 37 for Android 17)** | Android Studio SDK Manager | Set \`compileSdk\` / \`targetSdk\` to \`37\` once API 37 SDK is installed |
+| **Android NDK r27+** | Android Studio SDK Manager → SDK Tools | Compiles \`native-node-bridge.cpp\` |
+| **CMake 3.22.1** | Android Studio SDK Manager → SDK Tools | Builds \`libelnino-node-bridge.so\` |
+| **Gradle Wrapper (\`gradlew\`, \`gradle-wrapper.jar\`)** | Project root \`ElNinoHost/\` | Generated by Android Studio sync or \`gradle wrapper --gradle-version 8.11.1\` |
+| **Original ElNino Node.js directory** | \`app/src/main/assets/elnino-host/\` (or import on-device via Settings → Import Folder) | Preserves original files unmodified |
 
-## 2. Verify ARM64 & 16 KB ELF Alignment
-Android 15/16/17 devices configured with 16 KB memory pages require \`LOAD\` segment alignment >= \`0x4000\` (\`16384\`):
+## 2. Fail-Fast Build Behavior (No Silent Stubs)
+By default, \`elnino.allowStubBuild=false\` in \`gradle.properties\`.
+- Running \`./gradlew assembleDebug\` **fails with CMake FATAL_ERROR** if \`libnode.so\` or \`include/node/node.h\` is missing.
+- To build a **diagnostics-only APK** (hotspot monitor, port probes, DNS RFC 1035 tests, TLS cert generator — **NO Node.js runtime**) explicitly opt in:
+  \`\`\`bash
+  ./gradlew assembleDebug -Pelnino.allowStubBuild=true
+  \`\`\`
+  The app banner, Dashboard, and notification prominently display **\`STUB APK — NO NODE.JS\`**.
+
+## 3. Verify 16 KB Alignment on \`libnode.so\`
 \`\`\`bash
 $ANDROID_NDK_HOME/toolchains/llvm/prebuilt/*/bin/llvm-readelf -l \\
   app/src/main/jniLibs/arm64-v8a/libnode.so | grep -A1 LOAD
 \`\`\`
-Confirm \`Align\` shows \`0x4000\` (or higher). The native bridge (\`CMakeLists.txt\`) already links with \`-Wl,-z,max-page-size=16384\`.
+Ensure \`Align\` is \`0x4000\` or larger.
 
-## 3. Add Your Existing ElNino Node.js Files (Unmodified)
-Copy your files into \`app/src/main/assets/elnino-host/\` and keep \`android-bridge.js\` + \`bridge-selftest.js\`.
-Optionally create \`elnino.config.json\`:
-\`\`\`json
-{
-  "entryFile": "server.js",
-  "mode": "passthrough",
-  "dnsPortEnv": "DNS_PORT",
-  "httpsPortEnv": "HTTPS_PORT",
-  "httpPortEnv": "HTTP_PORT",
-  "hostEnv": "HOST",
-  "certPathEnv": "SSL_CERT_PATH",
-  "keyPathEnv": "SSL_KEY_PATH"
-}
+## 4. Integrating Original ElNino Files (Supports Nested Paths)
+Option A — **Bundle into APK:** Copy the original ElNino directory into \`app/src/main/assets/elnino-host/\` (for example \`app/src/main/assets/elnino-host/tools/host.js\`).
+Option B — **Import directly on OnePlus 13R:** Open **Settings → Import ElNino Folder** (Android Storage Access Framework) to copy an entire directory into \`filesDir/elnino-host/\` without rebuilding.
+
+Then set **Entry File** (e.g. \`tools/host.js\`) in **Settings** and select **Host Mode → Original ElNino**.
+Optional hook interface for strict \`RUNNING\` verification (if your entry file exports none, the bridge reports \`UNSUPPORTED\` instead of faking \`RUNNING\`):
+\`\`\`js
+module.exports = {
+  async startHttp({ host, port }) { /* resolve only after server.listen callback */ return \`\${host}:\${port}\`; },
+  async stopHttp() { /* resolve after server.close */ },
+  async startHttps({ host, port, certPath, keyPath }) { return \`\${host}:\${port}\`; },
+  async stopHttps() {},
+  async startDns({ host, port }) { return \`\${host}:\${port}\`; },
+  async stopDns() {}
+};
 \`\`\`
 
-## 4. Build & Install on OnePlus 13R
+## 5. Exact Build & Install Commands
 \`\`\`bash
-# Optional: generate Gradle wrapper if opening via CLI
 gradle wrapper --gradle-version 8.11.1
-
-./gradlew assembleDebug
+./gradlew clean assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 \`\`\`
-Note: Compiling **without** \`libnode.so\` intentionally succeeds in diagnostic stub mode (\`ELNINO_HAS_LIBNODE=0\`). The app’s Dashboard and Diagnostics tabs remain functional (hotspot detection, port probes, DNS resolution probes, TLS cert generation) and explicitly report \`Missing libnode.so\`.
 
-## 5. Three-Tier Verification Procedure
-1. Enable **Personal Hotspot** on the OnePlus 13R (mobile data can be OFF).
-2. Confirm **Dashboard** shows hotspot state \`ENABLED\`, AP interface name, and gateway IP (e.g. \`192.168.43.1\`).
-3. Start **HTTP**, **HTTPS**, and **DNS** services.
-4. Open **Probe** tab and tap **Run Full Diagnostics**:
-   - Tier 1 (**Local Loopback**) verifies \`127.0.0.1:<port>\`.
-   - Tier 2 (**Interface IP**) verifies \`<hotspot-ip>:<port>\`.
-   - DNS probe tests bind on \`53\` (expect \`EACCES\`), bind on \`8053\` (expect \`BINDABLE\`), and sends a real RFC 1035 query to \`<hotspot-ip>:53\` (system \`dnsmasq\`).
-5. From a **second device connected to the hotspot**, visit:
-   - \`http://<hotspot-ip>:8080/health\`
-   - \`https://<hotspot-ip>:8443/health\` (accept self-signed cert)
-   - \`dig -p 8053 @<hotspot-ip> manuals.playstation.net\`
-6. Once the phone receives a real packet from a non-loopback remote IP, **Tier 3 — External Hotspot Client** updates with that client’s IP, protocol, and timestamp.
+## 6. Verification Checklist (Real Hardware Required)
+1. Confirm **no** \`STUB APK\` banner appears (requires real \`libnode.so\`).
+2. Enable Personal Hotspot on OnePlus 13R and confirm AP interface + gateway IP.
+3. Verify \`Tier 1\` (loopback), \`Tier 2\` (hotspot IP), and **\`Tier 3\` (second device connected to hotspot)**.
+4. Check \`SELF-TEST MODE\` is OFF before treating any test as proof that the original ElNino server works.
 `,
   },
 ];

@@ -17,7 +17,7 @@ const BUILD_STEPS: BuildStep[] = [
   {
     num: '02',
     title: 'Verify Missing External Dependencies (ARM64, 16 KB Aligned)',
-    body: 'Source-only exports cannot include binary Node builds. Add prebuilt arm64-v8a libnode.so (Node 20/22 LTS) and headers, then verify 16 KB ELF LOAD alignment (>= 0x4000) for Android 15–17 devices. If omitted, CMake compiles in stub-check mode and Diagnostics reports Missing libnode.so cleanly.',
+    body: 'Source exports do not include compiled native binaries. Gradle/CMake fails fast by default (elnino.allowStubBuild=false) so a stub is never mistaken for a functional Node.js APK. Add arm64-v8a libnode.so + matching headers and check 16 KB ELF alignment (>= 0x4000).',
     code: `# Required binary artifacts
 ElNinoHost/app/src/main/jniLibs/arm64-v8a/libnode.so
 ElNinoHost/app/src/main/cpp/include/node/node.h
@@ -28,11 +28,10 @@ $ANDROID_NDK_HOME/toolchains/llvm/prebuilt/*/bin/llvm-readelf -l \\
   },
   {
     num: '03',
-    title: 'Drop In Your Unmodified ElNino Node.js Files',
-    body: 'Attach them in Project Files before downloading the ZIP, or copy directly into app/src/main/assets/elnino-host/. Keep android-bridge.js and bridge-selftest.js untouched. Optionally add elnino.config.json to map your entry file and env vars.',
+    title: 'Import Original ElNino Directory (Nested Paths OK)',
+    body: 'Use Project Files → Import Folder before downloading the ZIP, copy directly into app/src/main/assets/elnino-host/, or import on-device via Settings → Import ElNino Folder (Android SAF). Nested entry files such as tools/host.js are supported without assuming server.js.',
     code: `{
-  "entryFile": "server.js",
-  "mode": "passthrough",
+  "entryFile": "tools/host.js",
   "dnsPortEnv": "DNS_PORT",
   "httpsPortEnv": "HTTPS_PORT",
   "httpPortEnv": "HTTP_PORT",
@@ -44,9 +43,13 @@ $ANDROID_NDK_HOME/toolchains/llvm/prebuilt/*/bin/llvm-readelf -l \\
   {
     num: '04',
     title: 'Generate Gradle Wrapper, Build & Install on OnePlus 13R',
-    body: 'Open ElNinoHost/ in Android Studio (generates wrapper automatically), or generate it from CLI before running assembleDebug and installing over USB debugging.',
+    body: 'Repo: https://github.com/toroidx/ElNinoHost. Run assembleDebug only after supplying libnode.so and node headers (or pass -Pelnino.allowStubBuild=true strictly for diagnostics without Node.js).',
     code: `gradle wrapper --gradle-version 8.11.1
-./gradlew assembleDebug
+./gradlew clean assembleDebug
+
+# Diagnostics-only APK (NO Node.js runtime, displays STUB APK banner):
+# ./gradlew assembleDebug -Pelnino.allowStubBuild=true
+
 adb install -r app/build/outputs/apk/debug/app-debug.apk`,
   },
   {
@@ -56,8 +59,8 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk`,
   },
   {
     num: '06',
-    title: 'Run 3-Tier Verification (Never Assume Reachability)',
-    body: 'Enable Personal Hotspot, start HTTP/HTTPS/DNS, and run Diagnostics → Run All Tests. Tier 1 verifies 127.0.0.1, Tier 2 verifies the AP interface IP, and Tier 3 stays unverified until a second device connected to the hotspot hits /health.',
+    title: 'Run 3-Tier Verification (Never Count Self-Test as ElNino)',
+    body: 'Enable Personal Hotspot, start HTTP/HTTPS/DNS, and run Diagnostics → Run All Tests. Tier 1 checks 127.0.0.1, Tier 2 checks the AP interface IP, and Tier 3 requires an actual connection from a second device on the hotspot with SELF-TEST MODE turned off.',
     code: `http://<hotspot-ip>:8080/health
 https://<hotspot-ip>:8443/health
 dig -p 8053 @<hotspot-ip> manuals.playstation.net`,

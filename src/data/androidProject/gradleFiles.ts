@@ -48,18 +48,22 @@ include(":app")
     path: 'gradle.properties',
     category: 'Gradle & Native',
     language: 'properties',
-    description: 'AndroidX, Kotlin code style, and JVM heap settings.',
+    description: 'AndroidX, Kotlin style, heap size, and explicit stub-build guard (default false = fail fast if libnode.so is missing).',
     content: `org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
 android.useAndroidX=true
 kotlin.code.style=official
 android.nonTransitiveRClass=true
+
+# Set to true ONLY to compile a diagnostics-only APK without embedded libnode.so.
+# Default false fails fast so a stub is never mistaken for a functional Node.js build.
+elnino.allowStubBuild=false
 `,
   },
   {
     path: 'gradle/libs.versions.toml',
     category: 'Gradle & Native',
     language: 'toml',
-    description: 'Version catalog targeting modern Android Studio, Kotlin 2.1, Compose Material 3, DataStore, and BouncyCastle.',
+    description: 'Version catalog targeting Android Studio Meerkat+, Kotlin 2.1, Compose Material 3, DocumentFile, DataStore, and BouncyCastle.',
     content: `[versions]
 agp = "8.9.1"
 kotlin = "2.1.10"
@@ -67,9 +71,9 @@ coreKtx = "1.15.0"
 lifecycle = "2.8.7"
 activityCompose = "1.10.1"
 composeBom = "2025.02.00"
-navigationCompose = "2.8.8"
 coroutines = "1.10.1"
 datastore = "1.1.3"
+documentfile = "1.0.1"
 bouncycastle = "1.80"
 
 [libraries]
@@ -83,8 +87,8 @@ androidx-compose-ui-graphics = { group = "androidx.compose.ui", name = "ui-graph
 androidx-compose-ui-tooling-preview = { group = "androidx.compose.ui", name = "ui-tooling-preview" }
 androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3" }
 androidx-compose-material-icons = { group = "androidx.compose.material", name = "material-icons-extended" }
-androidx-navigation-compose = { group = "androidx.navigation", name = "navigation-compose", version.ref = "navigationCompose" }
 androidx-datastore-preferences = { group = "androidx.datastore", name = "datastore-preferences", version.ref = "datastore" }
+androidx-documentfile = { group = "androidx.documentfile", name = "documentfile", version.ref = "documentfile" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
 bouncycastle-bcpkix = { group = "org.bouncycastle", name = "bcpkix-jdk18on", version.ref = "bouncycastle" }
 
@@ -98,27 +102,43 @@ kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "ko
     path: 'app/build.gradle.kts',
     category: 'Gradle & Native',
     language: 'gradle',
-    description: 'App module config targeting arm64-v8a (OnePlus 13R), minSdk 26 (Android 8.0), compileSdk/targetSdk 36 (bump to 37 when Android 17 SDK is installed).',
-    content: `plugins {
+    description: 'Fixed Kotlin 2.1 top-level compilerOptions block, explicit fail-fast libnode.so guard, BuildConfig.IS_STUB_BUILD flag, and ARM64 16 KB alignment.',
+    content: `import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
 
+val allowStubBuild: Boolean = providers
+    .gradleProperty("elnino.allowStubBuild")
+    .map { it.equals("true", ignoreCase = true) }
+    .orElse(false)
+    .get()
+
+val libNodeSoFile = file("src/main/jniLibs/arm64-v8a/libnode.so")
+val nodeHeaderFile = file("src/main/cpp/include/node/node.h")
+val hasEmbeddedNode = libNodeSoFile.exists() && nodeHeaderFile.exists()
+val isStubBuild = !hasEmbeddedNode
+
 android {
     namespace = "com.elnino.host"
-    // Use 36 if Android 17 (API 37) SDK platform is not yet installed in your Android Studio SDK Manager.
+    // Use API 36 until Android 17 (API 37) SDK platform is installed in SDK Manager.
     compileSdk = 36
 
     defaultConfig {
         applicationId = "com.elnino.host"
         minSdk = 26 // Android 8.0 Oreo
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "2.0.0"
+
+        buildConfigField("boolean", "IS_STUB_BUILD", isStubBuild.toString())
+        buildConfigField("boolean", "ALLOW_STUB_BUILD", allowStubBuild.toString())
 
         ndk {
-            // Target OnePlus 13R ARM64 exclusively to minimize APK size.
+            // Target OnePlus 13R ARM64 exclusively.
             abiFilters += listOf("arm64-v8a")
         }
 
@@ -126,7 +146,7 @@ android {
             cmake {
                 arguments += listOf(
                     "-DANDROID_STL=c++_shared",
-                    // Required for 16 KB memory page devices on Android 15/16/17.
+                    "-DELNINO_ALLOW_STUB_BUILD=\${if (allowStubBuild) "ON" else "OFF"}",
                     "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-z,max-page-size=16384"
                 )
             }
@@ -148,12 +168,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlin {
-        compilerOptions {
-            jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
-        }
-    }
-
     buildFeatures {
         compose = true
         buildConfig = true
@@ -168,8 +182,7 @@ android {
 
     packaging {
         jniLibs {
-            // Set false once libnode.so is confirmed 16 KB page-aligned (LOAD align >= 0x4000).
-            // Keeping true ensures safe extraction on both 4 KB and 16 KB Android 15-17 devices during bring-up.
+            // Keep true until libnode.so is verified 16 KB page-aligned via llvm-readelf (LOAD align >= 0x4000).
             useLegacyPackaging = true
             pickFirsts += listOf("lib/arm64-v8a/libc++_shared.so")
         }
@@ -179,6 +192,13 @@ android {
                 "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
             )
         }
+    }
+}
+
+// Kotlin 2.1 compilerOptions MUST live outside the android { } block.
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
     }
 }
 
@@ -193,8 +213,8 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons)
-    implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.datastore.preferences)
+    implementation(libs.androidx.documentfile)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.bouncycastle.bcpkix)
 }
@@ -204,7 +224,7 @@ dependencies {
     path: 'app/proguard-rules.pro',
     category: 'Gradle & Native',
     language: 'properties',
-    description: 'Keep rules for JNI native Node bridge, diagnostic models, and BouncyCastle ASN.1 providers.',
+    description: 'Keep rules for JNI native Node bridge and BouncyCastle ASN.1 providers.',
     content: `-keepclasseswithmembernames class com.elnino.host.runtime.NodeRuntimeBridge {
     native <methods>;
 }
@@ -216,9 +236,11 @@ dependencies {
     path: 'app/src/main/cpp/CMakeLists.txt',
     category: 'Gradle & Native',
     language: 'cpp',
-    description: 'CMake script enforcing ARM64 16 KB page alignment and linking prebuilt libnode.so when supplied.',
+    description: 'Fail-fast CMake build that refuses to silently emit a stub unless ELNINO_ALLOW_STUB_BUILD=ON is passed explicitly.',
     content: `cmake_minimum_required(VERSION 3.22.1)
 project("elnino_node_bridge")
+
+option(ELNINO_ALLOW_STUB_BUILD "Allow building diagnostics-only stub without libnode.so" OFF)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -229,7 +251,7 @@ set(NODE_INCLUDE_DIR "\${CMAKE_SOURCE_DIR}/include/node")
 
 add_library(elnino-node-bridge SHARED native-node-bridge.cpp)
 
-# Ensure bridge library itself satisfies Android 15/16/17 16 KB ELF alignment.
+# Android 15/16/17 16 KB memory page ELF alignment.
 target_link_options(elnino-node-bridge PRIVATE "-Wl,-z,max-page-size=16384")
 
 if(EXISTS "\${LIBNODE_SO}" AND EXISTS "\${NODE_INCLUDE_DIR}/node.h")
@@ -240,10 +262,17 @@ if(EXISTS "\${LIBNODE_SO}" AND EXISTS "\${NODE_INCLUDE_DIR}/node.h")
     target_include_directories(elnino-node-bridge PRIVATE "\${NODE_INCLUDE_DIR}")
     target_compile_definitions(elnino-node-bridge PRIVATE ELNINO_HAS_LIBNODE=1)
     target_link_libraries(elnino-node-bridge libnode log)
-else()
-    message(WARNING "ElNino Host: Missing dependency -> \${LIBNODE_SO} or \${NODE_INCLUDE_DIR}/node.h. Building diagnostic stub (ELNINO_HAS_LIBNODE=0).")
+elseif(ELNINO_ALLOW_STUB_BUILD)
+    message(WARNING "ElNino Host: ELNINO_ALLOW_STUB_BUILD=ON — compiling DIAGNOSTICS-ONLY STUB (Node.js will NOT run).")
     target_compile_definitions(elnino-node-bridge PRIVATE ELNINO_HAS_LIBNODE=0)
     target_link_libraries(elnino-node-bridge log)
+else()
+    message(FATAL_ERROR
+        "ElNino Host build aborted: missing embedded Node.js runtime dependencies for ABI '\${ANDROID_ABI}'.\\n"
+        "Required files:\\n"
+        "  1. \${LIBNODE_SO}\\n"
+        "  2. \${NODE_INCLUDE_DIR}/node.h (plus companion include/node headers)\\n"
+        "See BUILD_INSTRUCTIONS.md. To build a diagnostics-only APK without Node.js, pass -Pelnino.allowStubBuild=true.")
 endif()
 `,
   },
@@ -251,11 +280,13 @@ endif()
     path: 'app/src/main/cpp/native-node-bridge.cpp',
     category: 'Gradle & Native',
     language: 'cpp',
-    description: 'JNI wrapper with native stdout/stderr pipe redirection to Logcat, single-isolate guard, and contiguous argv memory for libuv/Node.js.',
+    description: 'Hardened JNI bridge with EINTR-safe native stdout/stderr pipe redirection, single-isolate state queries, and contiguous argv memory.',
     content: `#include <jni.h>
 #include <string>
 #include <vector>
 #include <cstdlib>
+#include <cstdio>
+#include <cerrno>
 #include <cstring>
 #include <atomic>
 #include <thread>
@@ -271,21 +302,25 @@ endif()
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
 static std::atomic<bool> gNodeStarted(false);
+static std::atomic<bool> gNodeExited(false);
 static std::atomic<bool> gStdioRedirected(false);
-static int gStdoutPipe[2] = {-1, -1};
-static int gStderrPipe[2] = {-1, -1};
 
 static void pipeReaderThread(int readFd, int priority, const char* tag) {
     char buf[1024];
-    ssize_t count;
-    while ((count = read(readFd, buf, sizeof(buf) - 1)) > 0) {
-        buf[count] = '\\0';
-        // Strip trailing newlines for clean Logcat entries.
-        while (count > 0 && (buf[count - 1] == '\\n' || buf[count - 1] == '\\r')) {
-            buf[--count] = '\\0';
-        }
+    for (;;) {
+        ssize_t count = read(readFd, buf, sizeof(buf) - 1);
         if (count > 0) {
-            __android_log_print(priority, tag, "%s", buf);
+            buf[count] = '\\0';
+            while (count > 0 && (buf[count - 1] == '\\n' || buf[count - 1] == '\\r')) {
+                buf[--count] = '\\0';
+            }
+            if (count > 0) {
+                __android_log_print(priority, tag, "%s", buf);
+            }
+        } else if (count < 0 && errno == EINTR) {
+            continue;
+        } else {
+            break;
         }
     }
     close(readFd);
@@ -295,17 +330,24 @@ static void ensureStdioRedirected() {
     if (gStdioRedirected.exchange(true)) {
         return;
     }
-    if (pipe(gStdoutPipe) == 0) {
+    int stdoutPipe[2] = {-1, -1};
+    int stderrPipe[2] = {-1, -1};
+
+    if (pipe(stdoutPipe) == 0) {
         setvbuf(stdout, nullptr, _IOLBF, 0);
-        dup2(gStdoutPipe[1], STDOUT_FILENO);
-        close(gStdoutPipe[1]);
-        std::thread(pipeReaderThread, gStdoutPipe[0], ANDROID_LOG_INFO, "ElNinoNodeOut").detach();
+        if (stdoutPipe[1] != STDOUT_FILENO) {
+            dup2(stdoutPipe[1], STDOUT_FILENO);
+            close(stdoutPipe[1]);
+        }
+        std::thread(pipeReaderThread, stdoutPipe[0], ANDROID_LOG_INFO, "ElNinoNodeOut").detach();
     }
-    if (pipe(gStderrPipe) == 0) {
+    if (pipe(stderrPipe) == 0) {
         setvbuf(stderr, nullptr, _IONBF, 0);
-        dup2(gStderrPipe[1], STDERR_FILENO);
-        close(gStderrPipe[1]);
-        std::thread(pipeReaderThread, gStderrPipe[0], ANDROID_LOG_ERROR, "ElNinoNodeErr").detach();
+        if (stderrPipe[1] != STDERR_FILENO) {
+            dup2(stderrPipe[1], STDERR_FILENO);
+            close(stderrPipe[1]);
+        }
+        std::thread(pipeReaderThread, stderrPipe[0], ANDROID_LOG_ERROR, "ElNinoNodeErr").detach();
     }
 }
 
@@ -318,6 +360,20 @@ Java_com_elnino_host_runtime_NodeRuntimeBridge_isEmbeddedNodeCompiled(
 #else
     return JNI_FALSE;
 #endif
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_elnino_host_runtime_NodeRuntimeBridge_hasNodeBeenStarted(
+        JNIEnv* /*env*/,
+        jobject /*thiz*/) {
+    return gNodeStarted.load() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_elnino_host_runtime_NodeRuntimeBridge_hasNodeExited(
+        JNIEnv* /*env*/,
+        jobject /*thiz*/) {
+    return gNodeExited.load() ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -340,29 +396,33 @@ Java_com_elnino_host_runtime_NodeRuntimeBridge_startNodeWithArguments(
 #if !ELNINO_HAS_LIBNODE
     (void)env;
     (void)arguments;
-    LOGE("libnode.so was not bundled at build time. Add app/src/main/jniLibs/arm64-v8a/libnode.so and include/node/node.h.");
+    LOGE("Stub build: libnode.so was not linked. Rebuild with arm64-v8a/libnode.so and include/node/node.h.");
     return -1001;
 #else
     if (gNodeStarted.exchange(true)) {
-        // Node.js / V8 isolate can only be initialized once per Android process lifetime.
-        LOGE("Node.js runtime has already been started in this process.");
+        // V8/Node.js cannot be re-initialized in the same OS process lifetime.
+        LOGE("Node.js runtime was already started in this process; restart app process to reboot Node.");
         return -1002;
     }
 
     ensureStdioRedirected();
 
     jsize argument_count = env->GetArrayLength(arguments);
-    int c_arguments_size = 0;
+    if (argument_count <= 0) {
+        gNodeStarted.store(false);
+        return -1004;
+    }
 
-    for (int i = 0; i < argument_count; i++) {
+    size_t c_arguments_size = 0;
+    for (jsize i = 0; i < argument_count; i++) {
         jstring arg = static_cast<jstring>(env->GetObjectArrayElement(arguments, i));
         const char* str = env->GetStringUTFChars(arg, nullptr);
-        c_arguments_size += static_cast<int>(strlen(str)) + 1;
+        c_arguments_size += strlen(str) + 1;
         env->ReleaseStringUTFChars(arg, str);
         env->DeleteLocalRef(arg);
     }
 
-    // Node.js/libuv requires argv strings to occupy one contiguous memory buffer.
+    // Node.js/libuv requires argv strings to occupy one contiguous buffer.
     char* args_buffer = static_cast<char*>(calloc(c_arguments_size, sizeof(char)));
     if (!args_buffer) {
         gNodeStarted.store(false);
@@ -371,8 +431,7 @@ Java_com_elnino_host_runtime_NodeRuntimeBridge_startNodeWithArguments(
 
     std::vector<char*> argv(argument_count);
     char* current = args_buffer;
-
-    for (int i = 0; i < argument_count; i++) {
+    for (jsize i = 0; i < argument_count; i++) {
         jstring arg = static_cast<jstring>(env->GetObjectArrayElement(arguments, i));
         const char* str = env->GetStringUTFChars(arg, nullptr);
         size_t len = strlen(str);
@@ -383,10 +442,11 @@ Java_com_elnino_host_runtime_NodeRuntimeBridge_startNodeWithArguments(
         env->DeleteLocalRef(arg);
     }
 
-    LOGI("Starting embedded Node.js runtime with %d arguments", static_cast<int>(argument_count));
+    LOGI("Starting embedded Node.js runtime (%d args)", static_cast<int>(argument_count));
     int result = node::Start(static_cast<int>(argument_count), argv.data());
     LOGI("Embedded Node.js runtime exited with code %d", result);
 
+    gNodeExited.store(true);
     free(args_buffer);
     return result;
 #endif

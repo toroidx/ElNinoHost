@@ -560,13 +560,14 @@ export default function ArchitectureView({
         </div>
         <div className="bg-[#11141A] border border-white/[0.08] rounded-xl divide-y divide-white/[0.06]">
           {[
-            ['NodeRuntimeBridge.kt', 'Fixed cold-boot IPC race where start commands were dropped before V8 opened 127.0.0.1:<port> by adding a ConcurrentLinkedQueue flushed on ready.'],
-            ['native-node-bridge.cpp', 'Added native stdout/stderr pipe reader threads forwarding crashes to Logcat plus getNativeAbiInfo() for runtime ABI verification.'],
-            ['CMakeLists.txt', 'Added explicit -Wl,-z,max-page-size=16384 linker flag for Android 15–17 16 KB memory page compatibility.'],
-            ['AndroidManifest.xml', 'Removed deprecated android:extractNativeLibs attribute so AGP 8.9+ packaging.jniLibs.useLegacyPackaging is the single source of truth.'],
-            ['app/build.gradle.kts', 'Replaced deprecated kotlinOptions { jvmTarget } with Kotlin 2.1 compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }.'],
-            ['Service & JS Bridge', 'Separated HTTP, HTTPS, and DNS into independent lifecycles, added /health JSON probe endpoint, and wired real inbound client IP telemetry for Tier 3 proof.'],
-            ['TlsCertGenerator.kt', 'Added needsRegenerationForIp() so certificates automatically refresh SANs whenever the hotspot IPv4 address changes.'],
+            ['android-bridge.js', 'Eliminated false RUNNING status in passthrough mode. Only reports RUNNING after listen callback resolves; reports UNSUPPORTED if hook missing and ERROR if file missing.'],
+            ['bridge-selftest.js', 'Strictly isolated SELF-TEST MODE with isOriginalElNino: false and separate client attribution so self-test results never count as ElNino proof.'],
+            ['NodeRuntimeBridge.kt', 'Full lifecycle state machine (IDLE / STARTING / READY / IPC_DISCONNECTED / EXITED_RESTART_REQUIRED / MISSING_LIBNODE), coalesced bounded queue, and stale-state invalidation.'],
+            ['AssetExtractor.kt', 'Supports nested entry paths (e.g. tools/host.js), rejects .. traversal, discovers .js files, and imports folders on-device via Android SAF OpenDocumentTree.'],
+            ['app/build.gradle.kts', 'Moved Kotlin 2.1 compilerOptions outside android { }, added BuildConfig.IS_STUB_BUILD, DocumentFile dependency, and elnino.allowStubBuild=false default.'],
+            ['CMakeLists.txt', 'Refuses to silently emit a stub APK (FATAL_ERROR) when libnode.so or node.h is missing unless -Pelnino.allowStubBuild=true is passed explicitly.'],
+            ['native-node-bridge.cpp', 'Added EINTR-safe stdout/stderr pipe threads, #include <cstdio>/<cerrno>, hasNodeBeenStarted(), and hasNodeExited() native ground-truth queries.'],
+            ['AndroidManifest.xml', 'Removed deprecated android:extractNativeLibs attribute so Gradle packaging.jniLibs.useLegacyPackaging is the single source of truth.'],
           ].map(([file, fix]) => (
             <div key={file} className="px-5 py-3.5 grid grid-cols-1 md:grid-cols-12 gap-2 text-[13px]">
               <span className="md:col-span-3 font-mono text-[#E8ECF2]">{file}</span>

@@ -55,10 +55,13 @@ export async function exportAndroidProjectZip(options?: Partial<ZipBundleOptions
       const cleanPath = asset.relativePath.replace(/^\/+/, '');
       root.file(`app/src/main/assets/elnino-host/${cleanPath}`, asset.data);
     }
-    if (options.entryFile && options.customConfig) {
+    const normalizedEntry = (options.entryFile || '')
+      .replace(/\\/g, '/')
+      .replace(/^\.?\//, '')
+      .trim();
+    if (normalizedEntry && options.customConfig) {
       const cfg = {
-        entryFile: options.entryFile,
-        mode: 'passthrough',
+        entryFile: normalizedEntry,
         ...options.customConfig,
       };
       root.file(

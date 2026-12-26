@@ -24,7 +24,7 @@ export default function App() {
   const [hotspotIp, setHotspotIp] = useState('192.168.43.1');
   const [ports, setPorts] = useState({ httpsPort: 8443, httpPort: 8080, dnsPort: 8053 });
   const [customAssets, setCustomAssets] = useState<UserElNinoAsset[]>([]);
-  const [entryFile, setEntryFile] = useState('server.js');
+  const [entryFile, setEntryFile] = useState('');
   const [isExporting, setIsExporting] = useState(false);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
 
@@ -32,20 +32,21 @@ export default function App() {
     const incoming: UserElNinoAsset[] = [];
     const arr = Array.from(fileList);
     for (const file of arr) {
+      const rawRel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
+      // Ignore .git or node_modules when importing an entire directory.
+      if (/(^|\/)(\.git|node_modules)\//.test(rawRel)) continue;
+      // Strip the single selected root folder prefix so "my-elnino/tools/host.js" becomes "tools/host.js".
+      const cleanRel = rawRel.includes('/') && (file as File & { webkitRelativePath?: string }).webkitRelativePath
+        ? rawRel.slice(rawRel.indexOf('/') + 1)
+        : rawRel;
       const buf = new Uint8Array(await file.arrayBuffer());
-      const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
-      incoming.push({ relativePath: rel, size: file.size, data: buf });
+      incoming.push({ relativePath: cleanRel.replace(/\\/g, '/'), size: file.size, data: buf });
     }
     setCustomAssets((prev) => {
       const map = new Map(prev.map((a) => [a.relativePath, a]));
       for (const item of incoming) map.set(item.relativePath, item);
       return Array.from(map.values());
     });
-    // Auto-guess entry file if user attached server.js / index.js / host.js
-    const guess = incoming.find((f) =>
-      /(^|\/)(server|host|index|main|elnino)\.js$/i.test(f.relativePath)
-    );
-    if (guess) setEntryFile(guess.relativePath);
   };
 
   const handleDownloadZip = async () => {

@@ -24,7 +24,6 @@ class ElNinoApplication : Application() {
     }
 
     private fun registerSecurityProvider() {
-        // Android ships a stripped BC provider; replace it cleanly for X.509 certificate generation.
         Security.removeProvider(BouncyCastleProvider.PROVIDER_NAME)
         Security.insertProviderAt(BouncyCastleProvider(), 1)
     }
@@ -54,14 +53,31 @@ class ElNinoApplication : Application() {
     path: 'app/src/main/java/com/elnino/host/model/HostModels.kt',
     category: 'Core & Networking',
     language: 'kotlin',
-    description: 'Immutable state models covering hotspot lifecycle, interfaces, independent HTTP/HTTPS/DNS services, DNS diagnostics, and 3-tier connectivity.',
+    description: 'Immutable state models with explicit UNSUPPORTED/STOPPING states, HostMode (ELNINO vs SELF_TEST), NodeLifecycleState, and self-test attribution on connectivity checks.',
     content: `package com.elnino.host.model
 
 enum class ServiceStatus(val label: String) {
     STOPPED("Stopped"),
     STARTING("Starting"),
+    STOPPING("Stopping"),
     RUNNING("Running"),
-    ERROR("Error")
+    ERROR("Error"),
+    UNSUPPORTED("Unsupported")
+}
+
+enum class HostMode(val label: String) {
+    ELNINO("Original ElNino"),
+    SELF_TEST("SELF-TEST MODE")
+}
+
+enum class NodeLifecycleState(val label: String) {
+    IDLE("Idle"),
+    STARTING("Starting"),
+    READY("Ready"),
+    IPC_DISCONNECTED("IPC Disconnected"),
+    EXITED_RESTART_REQUIRED("Exited (Restart App)"),
+    FAILED("Failed"),
+    MISSING_LIBNODE("Missing libnode.so (Stub)")
 }
 
 enum class HotspotLifecycleState(val label: String) {
@@ -111,11 +127,13 @@ data class NetworkSnapshot(
 )
 
 data class HostConfig(
+    val hostMode: HostMode = HostMode.ELNINO,
     val bindHost: String = "0.0.0.0",
     val httpPort: Int = 8080,
     val httpsPort: Int = 8443,
     val dnsPort: Int = 8053,
-    val entryFile: String = "server.js",
+    // Blank by default — never assume server.js exists. Supports nested paths like "tools/host.js".
+    val entryFile: String = "",
     val enableWakeLock: Boolean = true,
     val autoRegenerateCertOnIpChange: Boolean = true
 )
@@ -124,8 +142,10 @@ data class ElNinoBundleInfo(
     val extractedDirPath: String,
     val entryFileFound: Boolean,
     val entryFileName: String,
+    val entryValidationError: String?,
+    val discoveredJsFiles: List<String>,
     val fileCount: Int,
-    val runningSelfTest: Boolean
+    val activeHostMode: HostMode
 )
 
 data class CertStatus(
@@ -176,6 +196,8 @@ data class ConnectivityCheckResult(
     val url: String,
     val reachable: Boolean,
     val httpCode: Int?,
+    val responseMode: String?,
+    val isSelfTest: Boolean,
     val tlsInfo: String?,
     val latencyMs: Long,
     val detail: String
@@ -188,7 +210,8 @@ data class ObservedClientEvent(
     val protocol: String,
     val path: String,
     val userAgent: String?,
-    val isExternalToPhone: Boolean
+    val isExternalToPhone: Boolean,
+    val isSelfTest: Boolean
 )
 
 data class LocalHotspotState(
@@ -201,8 +224,12 @@ data class LocalHotspotState(
 data class RuntimeSnapshot(
     val embeddedNodeCompiled: Boolean = false,
     val nativeAbi: String = "unknown",
+    val nodeLifecycle: NodeLifecycleState = NodeLifecycleState.IDLE,
     val nodeProcessAlive: Boolean = false,
     val nodeVersion: String? = null,
+    val lastExitCode: Int? = null,
+    val activeMode: HostMode = HostMode.ELNINO,
+    val lastError: String? = null,
     val httpStatus: ServiceStatus = ServiceStatus.STOPPED,
     val httpError: String? = null,
     val httpBoundAddress: String? = null,
@@ -215,7 +242,8 @@ data class RuntimeSnapshot(
     val httpRequestCount: Long = 0,
     val httpsRequestCount: Long = 0,
     val dnsQueryCount: Long = 0,
-    val externalClientCount: Long = 0
+    val externalClientCount: Long = 0,
+    val externalElNinoClientCount: Long = 0
 )
 `,
   },
@@ -223,7 +251,7 @@ data class RuntimeSnapshot(
     path: 'app/src/main/java/com/elnino/host/data/HostPreferences.kt',
     category: 'Core & Networking',
     language: 'kotlin',
-    description: 'DataStore persistence for HTTP/HTTPS/DNS ports, bind host, entry file, wake lock, and auto cert SAN refresh.',
+    description: 'DataStore persistence for HostMode, nested entryFile path (no server.js assumption), ports, and wake lock.',
     content: `package com.elnino.host.data
 
 import android.content.Context
@@ -235,6 +263,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.elnino.host.model.HostConfig
+import com.elnino.host.model.HostMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -243,6 +272,7 @@ private val Context.hostDataStore: DataStore<Preferences> by preferencesDataStor
 class HostPreferences(private val context: Context) {
 
     private object Keys {
+        val HOST_MODE = stringPreferencesKey("host_mode")
         val BIND_HOST = stringPreferencesKey("bind_host")
         val HTTP_PORT = intPreferencesKey("http_port")
         val HTTPS_PORT = intPreferencesKey("https_port")
@@ -253,12 +283,16 @@ class HostPreferences(private val context: Context) {
     }
 
     val configFlow: Flow<HostConfig> = context.hostDataStore.data.map { prefs ->
+        val rawMode = prefs[Keys.HOST_MODE]
+        val mode = runCatching { HostMode.valueOf(rawMode ?: HostMode.ELNINO.name) }
+            .getOrDefault(HostMode.ELNINO)
         HostConfig(
+            hostMode = mode,
             bindHost = prefs[Keys.BIND_HOST] ?: "0.0.0.0",
             httpPort = prefs[Keys.HTTP_PORT] ?: 8080,
             httpsPort = prefs[Keys.HTTPS_PORT] ?: 8443,
             dnsPort = prefs[Keys.DNS_PORT] ?: 8053,
-            entryFile = prefs[Keys.ENTRY_FILE] ?: "server.js",
+            entryFile = prefs[Keys.ENTRY_FILE] ?: "",
             enableWakeLock = prefs[Keys.WAKE_LOCK] ?: true,
             autoRegenerateCertOnIpChange = prefs[Keys.AUTO_CERT] ?: true
         )
@@ -266,11 +300,12 @@ class HostPreferences(private val context: Context) {
 
     suspend fun save(config: HostConfig) {
         context.hostDataStore.edit { prefs ->
+            prefs[Keys.HOST_MODE] = config.hostMode.name
             prefs[Keys.BIND_HOST] = config.bindHost.trim().ifEmpty { "0.0.0.0" }
             prefs[Keys.HTTP_PORT] = config.httpPort.coerceIn(1, 65535)
             prefs[Keys.HTTPS_PORT] = config.httpsPort.coerceIn(1, 65535)
             prefs[Keys.DNS_PORT] = config.dnsPort.coerceIn(1, 65535)
-            prefs[Keys.ENTRY_FILE] = config.entryFile.trim().ifEmpty { "server.js" }
+            prefs[Keys.ENTRY_FILE] = config.entryFile.trim().replace('\\\\', '/').removePrefix("./").removePrefix("/")
             prefs[Keys.WAKE_LOCK] = config.enableWakeLock
             prefs[Keys.AUTO_CERT] = config.autoRegenerateCertOnIpChange
         }
@@ -313,9 +348,7 @@ object LogStore {
             message = message.trimEnd()
         )
         synchronized(lock) {
-            if (buffer.size >= MAX_ENTRIES) {
-                buffer.removeFirst()
-            }
+            if (buffer.size >= MAX_ENTRIES) buffer.removeFirst()
             buffer.addLast(entry)
             _logs.value = buffer.toList()
         }
@@ -383,9 +416,8 @@ object NetworkInterfaceDetector {
                     val addr = ifaceAddr.address
                     if (addr is Inet4Address) {
                         val ip = addr.hostAddress ?: continue
-                        val likelyHotspot = hotspotPrefixes.any { prefix ->
-                            name.startsWith(prefix)
-                        } || ip.startsWith("192.168.43.") || ip.startsWith("192.168.137.")
+                        val likelyHotspot = hotspotPrefixes.any { name.startsWith(it) } ||
+                            ip.startsWith("192.168.43.") || ip.startsWith("192.168.137.")
                         found.add(
                             NetworkAddressInfo(
                                 interfaceName = nif.name,
@@ -402,16 +434,7 @@ object NetworkInterfaceDetector {
                 }
             }
         } catch (_: Exception) {
-            return NetworkSnapshot(
-                primaryIp = null,
-                primaryInterface = null,
-                hotspotActive = false,
-                hotspotLifecycle = lifecycleHint,
-                lastLifecycleChangeMs = lastChangeMs,
-                systemDnsServers = emptyList(),
-                addresses = emptyList(),
-                updatedAtMs = System.currentTimeMillis()
-            )
+            return NetworkSnapshot(null, null, false, lifecycleHint, lastChangeMs, emptyList(), emptyList(), System.currentTimeMillis())
         }
 
         val systemDns = if (context != null) readSystemDnsServers(context) else emptyList()
@@ -459,7 +482,7 @@ object NetworkInterfaceDetector {
     path: 'app/src/main/java/com/elnino/host/core/HotspotMonitor.kt',
     category: 'Core & Networking',
     language: 'kotlin',
-    description: 'Detects hotspot start/stop transitions immediately via WIFI_AP_STATE_CHANGED broadcast plus ConnectivityManager callbacks and interface polling.',
+    description: 'Detects hotspot start/stop transitions immediately via WIFI_AP_STATE_CHANGED broadcast plus ConnectivityManager callbacks.',
     content: `package com.elnino.host.core
 
 import android.content.BroadcastReceiver
@@ -493,7 +516,6 @@ class HotspotMonitor(private val context: Context) {
         override fun onLost(network: Network) = refresh("Network lost")
     }
 
-    // Standard Android system broadcast emitted by AOSP/OxygenOS when Personal Hotspot toggles.
     private val apStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
             if (intent?.action != ACTION_WIFI_AP_STATE_CHANGED) return
@@ -563,10 +585,174 @@ class HotspotMonitor(private val context: Context) {
 `,
   },
   {
+    path: 'app/src/main/java/com/elnino/host/core/AssetExtractor.kt',
+    category: 'Core & Networking',
+    language: 'kotlin',
+    description: 'Extracts bridge scripts cleanly, supports nested entry paths (e.g. tools/host.js) with path-traversal protection, discovers .js files, and imports original ElNino folders via Android SAF.',
+    content: `package com.elnino.host.core
+
+import android.content.Context
+import android.net.Uri
+import androidx.documentfile.provider.DocumentFile
+import com.elnino.host.BuildConfig
+import com.elnino.host.data.LogStore
+import com.elnino.host.model.ElNinoBundleInfo
+import com.elnino.host.model.HostMode
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+
+class AssetExtractor(private val context: Context) {
+
+    val targetRoot: File
+        get() = File(context.filesDir, "elnino-host")
+
+    private val stampFile: File
+        get() = File(targetRoot, ".extract_version")
+
+    private val bridgeFiles = setOf("android-bridge.js", "bridge-selftest.js", "DROP_ELNINO_FILES_HERE.txt")
+
+    fun ensureExtracted(configuredEntry: String, activeMode: HostMode): ElNinoBundleInfo {
+        val currentVersion = "\${BuildConfig.VERSION_CODE}-\${BuildConfig.VERSION_NAME}"
+        val needsExtract = !targetRoot.exists() ||
+            !stampFile.exists() ||
+            stampFile.readText().trim() != currentVersion
+
+        if (needsExtract) {
+            targetRoot.mkdirs()
+            val copied = copyAssetTree("elnino-host", targetRoot)
+            stampFile.writeText(currentVersion)
+            LogStore.info("Assets", "Extracted \$copied files into \${targetRoot.absolutePath}")
+        }
+
+        return inspect(configuredEntry, activeMode)
+    }
+
+    fun inspect(configuredEntry: String, activeMode: HostMode): ElNinoBundleInfo {
+        targetRoot.mkdirs()
+        val resolvedRaw = resolveEntryFileName(configuredEntry)
+        val normalized = normalizeRelativePath(resolvedRaw)
+        val discoveredJs = targetRoot.walkTopDown()
+            .filter { it.isFile && it.extension.equals("js", ignoreCase = true) }
+            .map { it.relativeTo(targetRoot).path.replace('\\\\', '/') }
+            .filter { !bridgeFiles.contains(it) }
+            .sorted()
+            .toList()
+
+        val totalFiles = targetRoot.walkTopDown()
+            .filter { it.isFile && !it.name.startsWith(".") }
+            .count()
+
+        val (valid, error) = validateEntry(normalized)
+        return ElNinoBundleInfo(
+            extractedDirPath = targetRoot.absolutePath,
+            entryFileFound = valid,
+            entryFileName = normalized,
+            entryValidationError = error,
+            discoveredJsFiles = discoveredJs,
+            fileCount = totalFiles,
+            activeHostMode = activeMode
+        )
+    }
+
+    fun validateEntry(relativePath: String): Pair<Boolean, String?> {
+        val clean = normalizeRelativePath(relativePath)
+        if (clean.isBlank()) {
+            return false to "No entry file configured. Set a relative path such as tools/host.js or import your ElNino folder."
+        }
+        if (clean.contains("..")) {
+            return false to "Invalid entry path '\$clean': parent traversal (..) is not permitted."
+        }
+        val rootCanonical = targetRoot.canonicalFile
+        val targetFile = File(targetRoot, clean).canonicalFile
+        if (!targetFile.path.startsWith(rootCanonical.path + File.separator)) {
+            return false to "Entry path '\$clean' escapes elnino-host directory."
+        }
+        if (!targetFile.exists()) {
+            return false to "Entry file not found: elnino-host/\$clean"
+        }
+        if (!targetFile.isFile) {
+            return false to "Entry path is a directory, not a file: elnino-host/\$clean"
+        }
+        return true to null
+    }
+
+    /**
+     * Imports an entire original ElNino directory selected via Android Storage Access Framework
+     * (ActivityResultContracts.OpenDocumentTree) into filesDir/elnino-host/ without overwriting bridge scripts.
+     */
+    fun importDirectoryFromUri(treeUri: Uri): Int {
+        val docRoot = DocumentFile.fromTreeUri(context, treeUri)
+            ?: throw IllegalArgumentException("Could not open selected directory URI.")
+        targetRoot.mkdirs()
+        return copyDocumentTree(docRoot, targetRoot, "")
+    }
+
+    private fun copyDocumentTree(node: DocumentFile, destDir: File, relPrefix: String): Int {
+        var count = 0
+        for (child in node.listFiles()) {
+            val name = child.name ?: continue
+            val relPath = if (relPrefix.isEmpty()) name else "\$relPrefix/\$name"
+            if (child.isDirectory) {
+                if (name == ".git" || name == "node_modules") continue
+                val subDir = File(destDir, name).apply { mkdirs() }
+                count += copyDocumentTree(child, subDir, relPath)
+            } else if (child.isFile) {
+                if (bridgeFiles.contains(relPath)) continue
+                val outFile = File(destDir, name)
+                outFile.parentFile?.mkdirs()
+                context.contentResolver.openInputStream(child.uri)?.use { input ->
+                    FileOutputStream(outFile).use { output -> input.copyTo(output) }
+                }
+                count++
+            }
+        }
+        return count
+    }
+
+    fun normalizeRelativePath(raw: String): String {
+        return raw.trim()
+            .replace('\\\\', '/')
+            .removePrefix("./")
+            .removePrefix("/")
+    }
+
+    private fun resolveEntryFileName(configured: String): String {
+        if (configured.isNotBlank()) return configured
+        val cfg = File(targetRoot, "elnino.config.json")
+        if (!cfg.exists()) return ""
+        return try {
+            val json = JSONObject(cfg.readText())
+            json.optString("entryFile", "")
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun copyAssetTree(assetPath: String, destDir: File): Int {
+        val children = context.assets.list(assetPath) ?: return 0
+        if (children.isEmpty()) {
+            destDir.parentFile?.mkdirs()
+            context.assets.open(assetPath).use { input ->
+                FileOutputStream(destDir).use { output -> input.copyTo(output) }
+            }
+            return 1
+        }
+        destDir.mkdirs()
+        var count = 0
+        for (child in children) {
+            count += copyAssetTree("\$assetPath/\$child", File(destDir, child))
+        }
+        return count
+    }
+}
+`,
+  },
+  {
     path: 'app/src/main/java/com/elnino/host/core/DnsDiagnosticsEngine.kt',
     category: 'Core & Networking',
     language: 'kotlin',
-    description: 'Real DNS diagnostic engine testing port 53 bind restrictions, custom DNS port binding, and raw RFC 1035 UDP queries against system dnsmasq and Node DNS.',
+    description: 'Real DNS diagnostic engine testing port 53 bind restrictions, custom DNS port binding, and raw RFC 1035 UDP queries.',
     content: `package com.elnino.host.core
 
 import com.elnino.host.model.DnsDiagnosticsReport
@@ -593,50 +779,17 @@ object DnsDiagnosticsEngine {
         val probes = mutableListOf<DnsProbeResult>()
         val targetIp = network.primaryIp ?: "127.0.0.1"
 
-        // 1. Check whether Android's built-in hotspot dnsmasq is responding on port 53.
-        probes.add(
-            sendRawDnsQuery(
-                label = "Hotspot dnsmasq (system :53)",
-                serverIp = targetIp,
-                port = 53,
-                domain = testDomain
-            )
-        )
+        probes.add(sendRawDnsQuery("Hotspot dnsmasq (system :53)", targetIp, 53, testDomain))
+        probes.add(sendRawDnsQuery("App DNS socket (:\$customDnsPort)", "127.0.0.1", customDnsPort, testDomain))
 
-        // 2. Check our embedded Node.js DNS server on the configured unprivileged port.
-        probes.add(
-            sendRawDnsQuery(
-                label = "App DNS socket (:\$customDnsPort)",
-                serverIp = "127.0.0.1",
-                port = customDnsPort,
-                domain = testDomain
-            )
-        )
-
-        // 3. Also query first upstream DNS reported by ConnectivityManager LinkProperties if present.
         val sysDns = network.systemDnsServers.firstOrNull()
         if (!sysDns.isNullOrBlank() && sysDns != targetIp) {
-            probes.add(
-                sendRawDnsQuery(
-                    label = "System LinkProperties DNS",
-                    serverIp = sysDns,
-                    port = 53,
-                    domain = testDomain
-                )
-            )
+            probes.add(sendRawDnsQuery("System LinkProperties DNS", sysDns, 53, testDomain))
         }
 
         val summary = buildString {
-            if (!p53.bindable) {
-                append("Port 53 blocked (\${p53.errnoName ?: "EACCES"}). ")
-            } else {
-                append("Port 53 unexpectedly bindable. ")
-            }
-            if (pCustom.bindable) {
-                append("Unprivileged UDP :\$customDnsPort is bindable.")
-            } else {
-                append("UDP :\$customDnsPort unavailable (\${pCustom.errnoName ?: "BUSY"}).")
-            }
+            append(if (!p53.bindable) "Port 53 blocked (\${p53.errnoName ?: "EACCES"}). " else "Port 53 bindable. ")
+            append(if (pCustom.bindable) "UDP :\$customDnsPort is bindable." else "UDP :\$customDnsPort unavailable (\${pCustom.errnoName ?: "BUSY"}).")
         }
 
         return DnsDiagnosticsReport(
@@ -652,54 +805,24 @@ object DnsDiagnosticsEngine {
         )
     }
 
-    private fun sendRawDnsQuery(
-        label: String,
-        serverIp: String,
-        port: Int,
-        domain: String,
-        timeoutMs: Int = 1800
-    ): DnsProbeResult {
+    private fun sendRawDnsQuery(label: String, serverIp: String, port: Int, domain: String, timeoutMs: Int = 1800): DnsProbeResult {
         val startNs = System.nanoTime()
         return try {
             val packetBytes = encodeAQuery(domain)
             val txId = ((packetBytes[0].toInt() and 0xFF) shl 8) or (packetBytes[1].toInt() and 0xFF)
-
             DatagramSocket().use { socket ->
                 socket.soTimeout = timeoutMs
-                val addr = InetAddress.getByName(serverIp)
-                socket.send(DatagramPacket(packetBytes, packetBytes.size, addr, port))
-
+                socket.send(DatagramPacket(packetBytes, packetBytes.size, InetAddress.getByName(serverIp), port))
                 val recvBuf = ByteArray(1024)
                 val recvPacket = DatagramPacket(recvBuf, recvBuf.size)
                 socket.receive(recvPacket)
                 val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
-
                 val (rcodeName, ips) = parseDnsResponse(recvBuf, recvPacket.length, txId)
-                DnsProbeResult(
-                    targetLabel = label,
-                    targetIp = serverIp,
-                    targetPort = port,
-                    queryDomain = domain,
-                    reachable = true,
-                    rcode = rcodeName,
-                    resolvedIps = ips,
-                    latencyMs = elapsedMs,
-                    error = null
-                )
+                DnsProbeResult(label, serverIp, port, domain, true, rcodeName, ips, elapsedMs, null)
             }
         } catch (e: Exception) {
             val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
-            DnsProbeResult(
-                targetLabel = label,
-                targetIp = serverIp,
-                targetPort = port,
-                queryDomain = domain,
-                reachable = false,
-                rcode = null,
-                resolvedIps = emptyList(),
-                latencyMs = elapsedMs,
-                error = "\${e.javaClass.simpleName}: \${e.message}"
-            )
+            DnsProbeResult(label, serverIp, port, domain, false, null, emptyList(), elapsedMs, "\${e.javaClass.simpleName}: \${e.message}")
         }
     }
 
@@ -708,19 +831,14 @@ object DnsDiagnosticsEngine {
         val id = Random.nextInt(1, 65535)
         out.write((id shr 8) and 0xFF)
         out.write(id and 0xFF)
-        out.write(byteArrayOf(0x01, 0x00)) // Standard query, RD=1
-        out.write(byteArrayOf(0x00, 0x01)) // QDCOUNT=1
-        out.write(byteArrayOf(0x00, 0x00)) // ANCOUNT=0
-        out.write(byteArrayOf(0x00, 0x00)) // NSCOUNT=0
-        out.write(byteArrayOf(0x00, 0x00)) // ARCOUNT=0
+        out.write(byteArrayOf(0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00))
         for (label in domain.trim('.').split('.')) {
             val bytes = label.toByteArray(Charsets.US_ASCII)
             out.write(bytes.size)
             out.write(bytes)
         }
         out.write(0x00)
-        out.write(byteArrayOf(0x00, 0x01)) // QTYPE=A
-        out.write(byteArrayOf(0x00, 0x01)) // QCLASS=IN
+        out.write(byteArrayOf(0x00, 0x01, 0x00, 0x01))
         return out.toByteArray()
     }
 
@@ -731,26 +849,14 @@ object DnsDiagnosticsEngine {
         val flags = buf.short.toInt() and 0xFFFF
         val qdCount = buf.short.toInt() and 0xFFFF
         val anCount = buf.short.toInt() and 0xFFFF
-        buf.short // nsCount
-        buf.short // arCount
-
+        buf.short; buf.short
         if (rxId != expectedTxId) return "TXID_MISMATCH" to emptyList()
         val rcode = when (flags and 0x0F) {
-            0 -> "NOERROR"
-            1 -> "FORMERR"
-            2 -> "SERVFAIL"
-            3 -> "NXDOMAIN"
-            5 -> "REFUSED"
+            0 -> "NOERROR"; 1 -> "FORMERR"; 2 -> "SERVFAIL"; 3 -> "NXDOMAIN"; 5 -> "REFUSED"
             else -> "RCODE_\${flags and 0x0F}"
         }
-
-        // Skip questions
         var offset = 12
-        repeat(qdCount) {
-            offset = skipDnsName(data, offset, length)
-            offset += 4 // QTYPE + QCLASS
-        }
-
+        repeat(qdCount) { offset = skipDnsName(data, offset, length) + 4 }
         val ips = mutableListOf<String>()
         repeat(anCount) {
             if (offset >= length) return rcode to ips
@@ -760,8 +866,7 @@ object DnsDiagnosticsEngine {
             val rdLength = ((data[offset + 8].toInt() and 0xFF) shl 8) or (data[offset + 9].toInt() and 0xFF)
             offset += 10
             if (type == 1 && rdLength == 4 && offset + 4 <= length) {
-                val ip = (0..3).joinToString(".") { i -> (data[offset + i].toInt() and 0xFF).toString() }
-                ips.add(ip)
+                ips.add((0..3).joinToString(".") { i -> (data[offset + i].toInt() and 0xFF).toString() })
             }
             offset += rdLength
         }
@@ -785,16 +890,20 @@ object DnsDiagnosticsEngine {
     path: 'app/src/main/java/com/elnino/host/core/ConnectivityTester.kt',
     category: 'Core & Networking',
     language: 'kotlin',
-    description: 'Genuine HTTP/HTTPS reachability tester clearly separating Tier 1 Loopback from Tier 2 Interface IP probes (never fakes external hotspot clients).',
+    description: 'Strict 3-tier HTTP/HTTPS reachability checker that parses /health mode and never reports self-test responses as original ElNino success.',
     content: `package com.elnino.host.core
 
 import android.annotation.SuppressLint
 import com.elnino.host.model.ConnectivityCheckResult
 import com.elnino.host.model.HostConfig
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
+import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
@@ -805,11 +914,11 @@ object ConnectivityTester {
     fun runSelfChecks(config: HostConfig, interfaceIp: String?): List<ConnectivityCheckResult> {
         val results = mutableListOf<ConnectivityCheckResult>()
 
-        // Tier 1: Local Loopback (proves Node.js accepts connections inside this device)
+        // Tier 1: Local Loopback
         results.add(probeHttp("Tier 1 · Loopback", "http://127.0.0.1:\${config.httpPort}/health"))
         results.add(probeHttps("Tier 1 · Loopback", "https://127.0.0.1:\${config.httpsPort}/health"))
 
-        // Tier 2: Phone Hotspot / LAN IP (proves socket is bound beyond loopback)
+        // Tier 2: Phone Hotspot / LAN Interface IP
         if (!interfaceIp.isNullOrBlank() && interfaceIp != "127.0.0.1") {
             results.add(probeHttp("Tier 2 · Interface IP", "http://\$interfaceIp:\${config.httpPort}/health"))
             results.add(probeHttps("Tier 2 · Interface IP", "https://\$interfaceIp:\${config.httpsPort}/health"))
@@ -821,14 +930,14 @@ object ConnectivityTester {
                     url = "No active hotspot/LAN IP",
                     reachable = false,
                     httpCode = null,
+                    responseMode = null,
+                    isSelfTest = false,
                     tlsInfo = null,
                     latencyMs = 0L,
                     detail = "Enable Personal Hotspot or Wi-Fi to test interface reachability."
                 )
             )
         }
-
-        // Tier 3 (external device over hotspot) is tracked strictly from real inbound non-loopback requests.
         return results
     }
 
@@ -842,30 +951,26 @@ object ConnectivityTester {
                 instanceFollowRedirects = false
             }
             val code = conn.responseCode
+            val body = readBodySafe(conn)
             val latency = (System.nanoTime() - startNs) / 1_000_000L
             conn.disconnect()
+            val mode = extractMode(body)
+            val isSelf = mode == "bridge-selftest"
             ConnectivityCheckResult(
                 tierLabel = tier,
                 protocol = "HTTP",
                 url = urlStr,
                 reachable = code in 100..599,
                 httpCode = code,
+                responseMode = mode,
+                isSelfTest = isSelf,
                 tlsInfo = null,
                 latencyMs = latency,
-                detail = "HTTP \$code in \${latency}ms"
+                detail = buildDetail("HTTP", code, latency, isSelf)
             )
         } catch (e: Exception) {
             val latency = (System.nanoTime() - startNs) / 1_000_000L
-            ConnectivityCheckResult(
-                tierLabel = tier,
-                protocol = "HTTP",
-                url = urlStr,
-                reachable = false,
-                httpCode = null,
-                tlsInfo = null,
-                latencyMs = latency,
-                detail = "\${e.javaClass.simpleName}: \${e.message}"
-            )
+            ConnectivityCheckResult(tier, "HTTP", urlStr, false, null, null, false, null, latency, "\${e.javaClass.simpleName}: \${e.message}")
         }
     }
 
@@ -875,8 +980,7 @@ object ConnectivityTester {
             val ctx = buildLocalDiagnosticSslContext()
             val conn = (URL(urlStr).openConnection() as HttpsURLConnection).apply {
                 sslSocketFactory = ctx.socketFactory
-                // Strictly scoped to this local diagnostic probe so self-signed certs can be inspected.
-                hostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
+                hostnameVerifier = HostnameVerifier { _, _ -> true }
                 connectTimeout = 2500
                 readTimeout = 2500
                 requestMethod = "GET"
@@ -884,31 +988,47 @@ object ConnectivityTester {
             }
             val code = conn.responseCode
             val cipher = conn.cipherSuite
+            val body = readBodySafe(conn)
             val latency = (System.nanoTime() - startNs) / 1_000_000L
             conn.disconnect()
+            val mode = extractMode(body)
+            val isSelf = mode == "bridge-selftest"
             ConnectivityCheckResult(
                 tierLabel = tier,
                 protocol = "HTTPS",
                 url = urlStr,
                 reachable = code in 100..599,
                 httpCode = code,
+                responseMode = mode,
+                isSelfTest = isSelf,
                 tlsInfo = "Self-signed OK (diag) · \$cipher",
                 latencyMs = latency,
-                detail = "HTTPS \$code in \${latency}ms"
+                detail = buildDetail("HTTPS", code, latency, isSelf)
             )
         } catch (e: Exception) {
             val latency = (System.nanoTime() - startNs) / 1_000_000L
-            ConnectivityCheckResult(
-                tierLabel = tier,
-                protocol = "HTTPS",
-                url = urlStr,
-                reachable = false,
-                httpCode = null,
-                tlsInfo = null,
-                latencyMs = latency,
-                detail = "\${e.javaClass.simpleName}: \${e.message}"
-            )
+            ConnectivityCheckResult(tier, "HTTPS", urlStr, false, null, null, false, null, latency, "\${e.javaClass.simpleName}: \${e.message}")
         }
+    }
+
+    private fun buildDetail(proto: String, code: Int, latencyMs: Long, isSelfTest: Boolean): String {
+        val suffix = if (isSelfTest) " · SELF-TEST (not ElNino)" else ""
+        return "\$proto \$code in \${latencyMs}ms\$suffix"
+    }
+
+    private fun readBodySafe(conn: HttpURLConnection): String {
+        return try {
+            val stream = if (conn.responseCode in 200..399) conn.inputStream else conn.errorStream
+            if (stream == null) return ""
+            BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText().take(2048) }
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun extractMode(body: String): String? {
+        if (!body.trimStart().startsWith("{")) return null
+        return runCatching { JSONObject(body).optString("mode").ifBlank { null } }.getOrNull()
     }
 
     @SuppressLint("CustomX509TrustManager")
@@ -923,89 +1043,6 @@ object ConnectivityTester {
             }
         )
         return SSLContext.getInstance("TLS").apply { init(null, trustAll, SecureRandom()) }
-    }
-}
-`,
-  },
-  {
-    path: 'app/src/main/java/com/elnino/host/core/AssetExtractor.kt',
-    category: 'Core & Networking',
-    language: 'kotlin',
-    description: 'Extracts assets/elnino-host/ into app-private filesDir and checks whether the user bundled their existing ElNino entry file.',
-    content: `package com.elnino.host.core
-
-import android.content.Context
-import com.elnino.host.BuildConfig
-import com.elnino.host.data.LogStore
-import com.elnino.host.model.ElNinoBundleInfo
-import org.json.JSONObject
-import java.io.File
-import java.io.FileOutputStream
-
-class AssetExtractor(private val context: Context) {
-
-    private val targetRoot: File
-        get() = File(context.filesDir, "elnino-host")
-
-    private val stampFile: File
-        get() = File(targetRoot, ".extract_version")
-
-    fun ensureExtracted(configuredEntry: String): ElNinoBundleInfo {
-        val currentVersion = "\${BuildConfig.VERSION_CODE}-\${BuildConfig.VERSION_NAME}"
-        val needsExtract = !targetRoot.exists() ||
-            !stampFile.exists() ||
-            stampFile.readText().trim() != currentVersion
-
-        if (needsExtract) {
-            targetRoot.mkdirs()
-            val copied = copyAssetTree("elnino-host", targetRoot)
-            stampFile.writeText(currentVersion)
-            LogStore.info("Assets", "Extracted \$copied files into \${targetRoot.absolutePath}")
-        }
-
-        val resolvedEntry = resolveEntryFileName(configuredEntry)
-        val entryExists = File(targetRoot, resolvedEntry).exists()
-        val totalFiles = targetRoot.walkTopDown()
-            .filter { it.isFile && !it.name.startsWith(".") }
-            .count()
-
-        return ElNinoBundleInfo(
-            extractedDirPath = targetRoot.absolutePath,
-            entryFileFound = entryExists,
-            entryFileName = resolvedEntry,
-            fileCount = totalFiles,
-            runningSelfTest = !entryExists
-        )
-    }
-
-    private fun resolveEntryFileName(fallback: String): String {
-        val cfg = File(targetRoot, "elnino.config.json")
-        if (!cfg.exists()) return fallback
-        return try {
-            val json = JSONObject(cfg.readText())
-            json.optString("entryFile", fallback).ifBlank { fallback }
-        } catch (_: Exception) {
-            fallback
-        }
-    }
-
-    private fun copyAssetTree(assetPath: String, destDir: File): Int {
-        val children = context.assets.list(assetPath) ?: return 0
-        if (children.isEmpty()) {
-            destDir.parentFile?.mkdirs()
-            context.assets.open(assetPath).use { input ->
-                FileOutputStream(destDir).use { output ->
-                    input.copyTo(output)
-                }
-            }
-            return 1
-        }
-        destDir.mkdirs()
-        var count = 0
-        for (child in children) {
-            count += copyAssetTree("\$assetPath/\$child", File(destDir, child))
-        }
-        return count
     }
 }
 `,
@@ -1058,16 +1095,9 @@ class TlsCertGenerator(private val context: Context) {
             val sans = cert.subjectAlternativeNames?.mapNotNull { entry ->
                 val value = entry.getOrNull(1)?.toString()
                 val type = entry.getOrNull(0) as? Int
-                when (type) {
-                    2 -> "DNS:\$value"
-                    7 -> "IP:\$value"
-                    else -> value
-                }
+                when (type) { 2 -> "DNS:\$value"; 7 -> "IP:\$value"; else -> value }
             } ?: emptyList()
-
-            val digest = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
-            val fp = digest.joinToString(":") { "%02X".format(it) }
-
+            val fp = MessageDigest.getInstance("SHA-256").digest(cert.encoded).joinToString(":") { "%02X".format(it) }
             CertStatus(true, certFile.absolutePath, keyFile.absolutePath, sans, cert.notAfter.time, fp)
         } catch (_: Exception) {
             CertStatus(false, certFile.absolutePath, keyFile.absolutePath, emptyList(), null, null)
@@ -1092,10 +1122,8 @@ class TlsCertGenerator(private val context: Context) {
         val now = System.currentTimeMillis()
         val notBefore = Date(now - 24L * 60 * 60 * 1000)
         val notAfter = Date(now + 365L * 2 * 24 * 60 * 60 * 1000)
-        val serial = BigInteger(128, SecureRandom()).abs()
         val subject = X500Name("CN=manuals.playstation.net, O=ElNino Host Local")
-
-        val builder = JcaX509v3CertificateBuilder(subject, serial, notBefore, notAfter, subject, keyPair.public)
+        val builder = JcaX509v3CertificateBuilder(subject, BigInteger(128, SecureRandom()).abs(), notBefore, notAfter, subject, keyPair.public)
 
         val names = mutableListOf(
             GeneralName(GeneralName.dNSName, "manuals.playstation.net"),
@@ -1105,22 +1133,15 @@ class TlsCertGenerator(private val context: Context) {
         if (!hotspotIp.isNullOrBlank() && hotspotIp != "127.0.0.1") {
             names.add(GeneralName(GeneralName.iPAddress, hotspotIp))
         }
-
         builder.addExtension(Extension.subjectAlternativeName, false, GeneralNames(names.toTypedArray()))
         builder.addExtension(Extension.basicConstraints, true, BasicConstraints(true))
         builder.addExtension(Extension.keyUsage, true, KeyUsage(KeyUsage.digitalSignature or KeyUsage.keyCertSign))
 
-        val signer = JcaContentSignerBuilder("SHA256withECDSA")
-            .setProvider(BouncyCastleProvider.PROVIDER_NAME)
-            .build(keyPair.private)
-
-        val cert = JcaX509CertificateConverter()
-            .setProvider(BouncyCastleProvider.PROVIDER_NAME)
-            .getCertificate(builder.build(signer))
+        val signer = JcaContentSignerBuilder("SHA256withECDSA").setProvider(BouncyCastleProvider.PROVIDER_NAME).build(keyPair.private)
+        val cert = JcaX509CertificateConverter().setProvider(BouncyCastleProvider.PROVIDER_NAME).getCertificate(builder.build(signer))
 
         JcaPEMWriter(FileWriter(certFile)).use { it.writeObject(cert) }
         JcaPEMWriter(FileWriter(keyFile)).use { it.writeObject(keyPair.private) }
-
         return status()
     }
 }
@@ -1130,7 +1151,7 @@ class TlsCertGenerator(private val context: Context) {
     path: 'app/src/main/java/com/elnino/host/core/PortProbe.kt',
     category: 'Core & Networking',
     language: 'kotlin',
-    description: 'Performs real TCP and UDP bind probes (80, 443, TCP/UDP 53, HTTP, HTTPS, custom DNS) surfacing exact ErrnoException values.',
+    description: 'Real TCP/UDP bind probes surfacing exact ErrnoException values (EACCES, EADDRINUSE).',
     content: `package com.elnino.host.core
 
 import android.system.ErrnoException
@@ -1145,15 +1166,9 @@ object PortProbe {
 
     fun probeDefaultMatrix(bindHost: String, httpPort: Int, httpsPort: Int, dnsPort: Int): List<PortProbeResult> {
         val candidates = listOf(
-            "TCP" to 80,
-            "TCP" to 443,
-            "TCP" to 53,
-            "UDP" to 53,
-            "TCP" to httpPort,
-            "TCP" to httpsPort,
-            "UDP" to dnsPort
+            "TCP" to 80, "TCP" to 443, "TCP" to 53, "UDP" to 53,
+            "TCP" to httpPort, "TCP" to httpsPort, "UDP" to dnsPort
         ).distinct()
-
         return candidates.map { (proto, port) ->
             if (proto == "TCP") probeTcp(bindHost, port) else probeUdp(bindHost, port)
         }
@@ -1169,8 +1184,7 @@ object PortProbe {
             }
             PortProbeResult("TCP", port, privileged, true, null, "Bind succeeded on \$host:\$port")
         } catch (e: Exception) {
-            val errno = extractErrnoName(e)
-            PortProbeResult("TCP", port, privileged, false, errno, e.message ?: "TCP bind failed")
+            PortProbeResult("TCP", port, privileged, false, extractErrnoName(e), e.message ?: "TCP bind failed")
         } finally {
             try { socket?.close() } catch (_: Exception) {}
         }
@@ -1186,8 +1200,7 @@ object PortProbe {
             }
             PortProbeResult("UDP", port, privileged, true, null, "Bind succeeded on \$host:\$port")
         } catch (e: Exception) {
-            val errno = extractErrnoName(e)
-            PortProbeResult("UDP", port, privileged, false, errno, e.message ?: "UDP bind failed")
+            PortProbeResult("UDP", port, privileged, false, extractErrnoName(e), e.message ?: "UDP bind failed")
         } finally {
             try { socket?.close() } catch (_: Exception) {}
         }
@@ -1231,11 +1244,8 @@ import kotlinx.coroutines.flow.asStateFlow
 
 class LocalHotspotController(private val context: Context) {
 
-    private val wifiManager =
-        context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-
+    private val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
     private var reservation: WifiManager.LocalOnlyHotspotReservation? = null
-
     private val _state = MutableStateFlow(LocalHotspotState())
     val state: StateFlow<LocalHotspotState> = _state.asStateFlow()
 
@@ -1246,20 +1256,16 @@ class LocalHotspotController(private val context: Context) {
                 object : WifiManager.LocalOnlyHotspotCallback() {
                     override fun onStarted(res: WifiManager.LocalOnlyHotspotReservation) {
                         reservation = res
-                        val ssid: String?
-                        val pass: String?
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        val (ssid, pass) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                             val cfg: SoftApConfiguration = res.softApConfiguration
-                            ssid = cfg.ssid
-                            pass = cfg.passphrase
+                            cfg.ssid to cfg.passphrase
                         } else {
                             @Suppress("DEPRECATION")
                             val cfg = res.wifiConfiguration
-                            ssid = cfg?.SSID
-                            pass = cfg?.preSharedKey
+                            cfg?.SSID to cfg?.preSharedKey
                         }
                         _state.value = LocalHotspotState(true, ssid, pass, null)
-                        LogStore.info("Hotspot", "LocalOnlyHotspot started: SSID=\$ssid (no DHCP DNS port override on Android)")
+                        LogStore.info("Hotspot", "LocalOnlyHotspot started: SSID=\$ssid")
                     }
 
                     override fun onStopped() {
@@ -1270,22 +1276,22 @@ class LocalHotspotController(private val context: Context) {
 
                     override fun onFailed(reason: Int) {
                         reservation = null
-                        val reasonLabel = when (reason) {
+                        val label = when (reason) {
                             ERROR_NO_CHANNEL -> "ERROR_NO_CHANNEL"
                             ERROR_GENERIC -> "ERROR_GENERIC"
-                            ERROR_INCOMPATIBLE_MODE -> "ERROR_INCOMPATIBLE_MODE (disable system hotspot first)"
+                            ERROR_INCOMPATIBLE_MODE -> "ERROR_INCOMPATIBLE_MODE"
                             ERROR_TETHERING_DISALLOWED -> "ERROR_TETHERING_DISALLOWED"
                             else -> "CODE_\$reason"
                         }
-                        _state.value = LocalHotspotState(false, error = reasonLabel)
-                        LogStore.error("Hotspot", "LocalOnlyHotspot failed: \$reasonLabel")
+                        _state.value = LocalHotspotState(false, error = label)
+                        LogStore.error("Hotspot", "LocalOnlyHotspot failed: \$label")
                     }
                 },
                 Handler(Looper.getMainLooper())
             )
         } catch (se: SecurityException) {
-            _state.value = LocalHotspotState(false, error = "Missing runtime Wi-Fi/Location permission")
-            LogStore.error("Hotspot", "SecurityException starting LocalOnlyHotspot: \${se.message}")
+            _state.value = LocalHotspotState(false, error = "Missing Wi-Fi/Location permission")
+            LogStore.error("Hotspot", "SecurityException: \${se.message}")
         }
     }
 

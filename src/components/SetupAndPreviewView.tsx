@@ -188,6 +188,10 @@ export default function SetupAndPreviewView({
                   <div className="text-[18px] font-semibold text-[#E8ECF2]">ElNino Host</div>
                   <div className="text-[11px] text-[#939CAD]">OnePlus 13R · Android 17 · ARM64</div>
                 </div>
+                <div className="bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5 text-[10px] text-amber-300 leading-snug">
+                  <div className="font-semibold">STUB / SELF-TEST BANNERS ACTIVE</div>
+                  <div className="text-amber-200/80">Shown whenever libnode.so is stubbed or self-test mode runs.</div>
+                </div>
                 <div className="bg-[#11141A] border border-white/[0.08] rounded-xl p-3 space-y-1">
                   <div className="text-[10.5px] text-amber-400 font-medium">Hotspot: Unknown (ref preview)</div>
                   <div className="text-[18px] font-mono font-medium text-[#E8ECF2]">{ip}</div>
@@ -198,20 +202,20 @@ export default function SetupAndPreviewView({
                   <div className="border border-white/[0.1] text-[#E8ECF2] text-center py-1.5 rounded-lg font-medium">Stop All</div>
                 </div>
                 <div className="bg-[#11141A] border border-white/[0.08] rounded-xl p-2.5 space-y-1 text-[11px]">
-                  <div className="flex justify-between"><span className="text-[#939CAD]">Node.js (arm64-v8a)</span><span className="font-mono text-amber-400">libnode.so needed</span></div>
-                  <div className="flex justify-between"><span className="text-[#939CAD]">HTTP :{httpPort}</span><span className="font-mono text-[#939CAD]">Stopped</span></div>
-                  <div className="flex justify-between"><span className="text-[#939CAD]">HTTPS :{httpsPort}</span><span className="font-mono text-[#939CAD]">Stopped</span></div>
-                  <div className="flex justify-between"><span className="text-[#939CAD]">DNS UDP :{dnsPort}</span><span className="font-mono text-[#939CAD]">Stopped</span></div>
+                  <div className="flex justify-between"><span className="text-[#939CAD]">Node Lifecycle</span><span className="font-mono text-amber-400">MISSING_LIBNODE</span></div>
+                  <div className="flex justify-between"><span className="text-[#939CAD]">HTTP :{httpPort}</span><span className="font-mono text-[#939CAD]">STOPPED</span></div>
+                  <div className="flex justify-between"><span className="text-[#939CAD]">HTTPS :{httpsPort}</span><span className="font-mono text-[#939CAD]">STOPPED</span></div>
+                  <div className="flex justify-between"><span className="text-[#939CAD]">DNS UDP :{dnsPort}</span><span className="font-mono text-[#939CAD]">UNSUPPORTED*</span></div>
                 </div>
                 <div className="bg-[#11141A] border border-white/[0.08] rounded-xl p-2.5 space-y-1 text-[11px]">
                   <div className="font-semibold text-[#E8ECF2]">3-Tier Reachability</div>
                   <div className="flex justify-between"><span className="text-[#939CAD]">T1 Loopback</span><span className="font-mono text-[#939CAD]">Untested</span></div>
                   <div className="flex justify-between"><span className="text-[#939CAD]">T2 Interface IP</span><span className="font-mono text-[#939CAD]">Untested</span></div>
-                  <div className="flex justify-between"><span className="text-[#939CAD]">T3 External Client</span><span className="font-mono text-amber-400">Awaiting client</span></div>
+                  <div className="flex justify-between"><span className="text-[#939CAD]">T3 ElNino Client</span><span className="font-mono text-amber-400">0 verified</span></div>
                 </div>
-                <div className="bg-[#11141A] border border-white/[0.08] rounded-xl p-2.5 space-y-1 text-[10.5px] font-mono text-[#939CAD]">
-                  <div className="font-sans font-semibold text-[11px] text-[#E8ECF2]">Recent Logs</div>
-                  <div>[Hotspot] Monitoring WIFI_AP_STATE_CHANGED</div>
+                <div className="bg-[#11141A] border border-white/[0.08] rounded-xl p-2.5 space-y-1 text-[10px] font-mono text-[#939CAD]">
+                  <div className="font-sans font-semibold text-[10.5px] text-[#E8ECF2]">*When hook export is absent</div>
+                  <div>[Bridge] No fake RUNNING emitted</div>
                   <div>[DNS-Diag] Port 53 blocked (EACCES)</div>
                 </div>
               </>
@@ -241,8 +245,9 @@ export default function SetupAndPreviewView({
                   <div className="font-mono text-[#939CAD]">127.0.0.1:{dnsPort} (app socket)</div>
                 </div>
                 <div className="bg-[#11141A] border border-white/[0.08] rounded-xl p-3 space-y-1 text-[10.5px]">
-                  <div className="font-semibold text-[#E8ECF2]">Observed Inbound Clients</div>
+                  <div className="font-semibold text-[#E8ECF2]">Observed Inbound Clients (Tier 3)</div>
                   <div className="text-amber-400">No external client observed yet.</div>
+                  <div className="text-[#646E80]">Tags [EXTERNAL ELNINO] vs [EXTERNAL SELF-TEST].</div>
                 </div>
               </>
             )}
@@ -267,12 +272,17 @@ export default function SetupAndPreviewView({
               <>
                 <div className="text-[17px] font-semibold text-[#E8ECF2]">Host Settings</div>
                 <div className="bg-[#11141A] border border-white/[0.08] rounded-xl p-3 space-y-2.5 text-[11px]">
+                  <div className="flex justify-between"><span className="text-[#939CAD]">Host Mode</span><span className="font-mono text-[#E8ECF2]">Original ElNino</span></div>
                   <div className="flex justify-between"><span className="text-[#939CAD]">Bind Host</span><span className="font-mono text-[#E8ECF2]">0.0.0.0</span></div>
                   <div className="flex justify-between"><span className="text-[#939CAD]">HTTPS Port</span><span className="font-mono text-[#E8ECF2]">{httpsPort}</span></div>
                   <div className="flex justify-between"><span className="text-[#939CAD]">HTTP Port</span><span className="font-mono text-[#E8ECF2]">{httpPort}</span></div>
                   <div className="flex justify-between"><span className="text-[#939CAD]">DNS Port</span><span className="font-mono text-[#E8ECF2]">{dnsPort}</span></div>
-                  <div className="flex justify-between"><span className="text-[#939CAD]">Entry File</span><span className="font-mono text-[#E8ECF2]">server.js</span></div>
+                  <div className="flex justify-between"><span className="text-[#939CAD]">Entry File</span><span className="font-mono text-[#E8ECF2]">tools/host.js</span></div>
                   <div className="flex justify-between"><span className="text-[#939CAD]">Wake & Wi-Fi Lock</span><span className="text-emerald-400">On</span></div>
+                </div>
+                <div className="bg-[#11141A] border border-white/[0.08] rounded-xl p-3 space-y-1">
+                  <div className="font-semibold text-[#E8ECF2]">Import ElNino Folder (SAF)</div>
+                  <div className="text-[10.5px] text-[#939CAD]">Pick directory via OpenDocumentTree and choose a nested .js entry file.</div>
                 </div>
                 <div className="bg-[#11141A] border border-white/[0.08] rounded-xl p-3 space-y-1">
                   <div className="font-semibold text-[#E8ECF2]">LocalOnlyHotspot Helper</div>

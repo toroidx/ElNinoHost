@@ -51,15 +51,17 @@ fun ElNinoHostTheme(content: @Composable () -> Unit) {
     path: 'app/src/main/java/com/elnino/host/ui/HostViewModel.kt',
     category: 'Compose UI',
     language: 'kotlin',
-    description: 'AndroidViewModel managing HotspotMonitor, DnsDiagnosticsEngine, ConnectivityTester, PortProbe, TLS certs, logs, and independent HTTP/HTTPS/DNS actions.',
+    description: 'AndroidViewModel managing SAF folder import, nested entry validation, HotspotMonitor, DNS diagnostics, 3-tier connectivity, and independent HTTP/HTTPS/DNS actions.',
     content: `package com.elnino.host.ui
 
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.elnino.host.BuildConfig
 import com.elnino.host.core.AssetExtractor
 import com.elnino.host.core.ConnectivityTester
 import com.elnino.host.core.DnsDiagnosticsEngine
@@ -71,6 +73,7 @@ import com.elnino.host.data.HostPreferences
 import com.elnino.host.data.LogStore
 import com.elnino.host.model.CertStatus
 import com.elnino.host.model.HostConfig
+import com.elnino.host.model.HostMode
 import com.elnino.host.model.PortProbeResult
 import com.elnino.host.runtime.NodeRuntimeBridge
 import com.elnino.host.service.ElNinoForegroundService
@@ -114,19 +117,21 @@ class HostViewModel(app: Application) : AndroidViewModel(app) {
     private val _probes = MutableStateFlow<List<PortProbeResult>>(emptyList())
     val probes: StateFlow<List<PortProbeResult>> = _probes.asStateFlow()
 
+    private val _importStatus = MutableStateFlow<String?>(null)
+    val importStatus: StateFlow<String?> = _importStatus.asStateFlow()
+
     init {
         hotspotMonitor.start()
         viewModelScope.launch(Dispatchers.IO) {
             val cfg = preferences.configFlow.first()
-            ServiceStateHolder.updateBundle(extractor.ensureExtracted(cfg.entryFile))
-            if (!NodeRuntimeBridge.isNodeAvailable()) {
-                LogStore.warn("Runtime", "libnode.so missing — network/DNS diagnostics stay active; Node server requires arm64-v8a/libnode.so.")
+            ServiceStateHolder.updateBundle(extractor.ensureExtracted(cfg.entryFile, cfg.hostMode))
+            if (BuildConfig.IS_STUB_BUILD || !NodeRuntimeBridge.isNodeAvailable()) {
+                LogStore.warn("Runtime", "STUB APK detected (libnode.so missing). Diagnostics work, Node.js will NOT run.")
             }
             _certStatus.value = certGenerator.status()
             runFullDiagnostics()
         }
 
-        // Poll interface list periodically to catch IP assignment quickly after hotspot toggle.
         viewModelScope.launch(Dispatchers.IO) {
             while (isActive) {
                 hotspotMonitor.refresh()
@@ -140,6 +145,35 @@ class HostViewModel(app: Application) : AndroidViewModel(app) {
             hotspotMonitor.refresh("Manual scan")
             val snap = network.value
             LogStore.info("Network", "Scanned -> primary=\${snap.primaryIp ?: "none"} (\${snap.primaryInterface ?: "-"}), hotspot=\${snap.hotspotLifecycle.label}")
+        }
+    }
+
+    fun importElNinoFolder(treeUri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _importStatus.value = "Importing directory..."
+            try {
+                val count = extractor.importDirectoryFromUri(treeUri)
+                val cfg = config.value
+                val updatedBundle = extractor.inspect(cfg.entryFile, cfg.hostMode)
+                ServiceStateHolder.updateBundle(updatedBundle)
+                val msg = "Imported \$count files into elnino-host/ (\${updatedBundle.discoveredJsFiles.size} JS files found)."
+                _importStatus.value = msg
+                LogStore.info("Import", msg)
+            } catch (e: Exception) {
+                val err = "Folder import failed: \${e.message}"
+                _importStatus.value = err
+                LogStore.error("Import", err)
+            }
+        }
+    }
+
+    fun switchMode(mode: HostMode) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val updated = config.value.copy(hostMode = mode)
+            preferences.save(updated)
+            ServiceStateHolder.updateBundle(extractor.inspect(updated.entryFile, updated.hostMode))
+            ServiceStateHolder.updateRuntime { it.copy(activeMode = mode) }
+            LogStore.warn("Mode", "Switched host mode to \${mode.label}")
         }
     }
 
@@ -167,7 +201,7 @@ class HostViewModel(app: Application) : AndroidViewModel(app) {
             val checks = ConnectivityTester.runSelfChecks(cfg, network.value.primaryIp)
             ServiceStateHolder.updateConnectivityChecks(checks)
             val okCount = checks.count { it.reachable }
-            LogStore.info("Connect", "Self-checks finished: \$okCount/\${checks.size} reachable (Tier 3 requires an external hotspot client).")
+            LogStore.info("Connect", "Self-checks finished: \$okCount/\${checks.size} reachable (Tier 3 requires an external remote device).")
         }
     }
 
@@ -188,8 +222,10 @@ class HostViewModel(app: Application) : AndroidViewModel(app) {
     fun saveConfig(updated: HostConfig) {
         viewModelScope.launch(Dispatchers.IO) {
             preferences.save(updated)
-            ServiceStateHolder.updateBundle(extractor.ensureExtracted(updated.entryFile))
-            LogStore.info("Config", "Saved HTTP=\${updated.httpPort}, HTTPS=\${updated.httpsPort}, DNS=\${updated.dnsPort}, entry=\${updated.entryFile}")
+            val info = extractor.inspect(updated.entryFile, updated.hostMode)
+            ServiceStateHolder.updateBundle(info)
+            ServiceStateHolder.updateRuntime { it.copy(activeMode = updated.hostMode) }
+            LogStore.info("Config", "Saved mode=\${updated.hostMode.label}, entry='\${updated.entryFile}', HTTP=\${updated.httpPort}, HTTPS=\${updated.httpsPort}, DNS=\${updated.dnsPort}")
             runFullDiagnostics()
         }
     }
@@ -224,7 +260,7 @@ class HostViewModel(app: Application) : AndroidViewModel(app) {
     path: 'app/src/main/java/com/elnino/host/ui/screens/DashboardScreen.kt',
     category: 'Compose UI',
     language: 'kotlin',
-    description: 'Dark dashboard featuring hotspot status, IP/interface metadata, Node runtime state, independent HTTP/HTTPS/DNS controls, DNS diagnostic status, 3-tier connectivity summary, and live logs.',
+    description: 'Dark dashboard surfacing explicit STUB APK, SELF-TEST MODE, UNSUPPORTED, Node lifecycle state, hotspot status, independent HTTP/HTTPS/DNS controls, DNS diagnostics, and 3-tier reachability.',
     content: `package com.elnino.host.ui.screens
 
 import androidx.compose.foundation.BorderStroke
@@ -258,13 +294,16 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.elnino.host.BuildConfig
 import com.elnino.host.model.ConnectivityCheckResult
 import com.elnino.host.model.DnsDiagnosticsReport
 import com.elnino.host.model.ElNinoBundleInfo
 import com.elnino.host.model.HostConfig
+import com.elnino.host.model.HostMode
 import com.elnino.host.model.LogEntry
 import com.elnino.host.model.LogLevel
 import com.elnino.host.model.NetworkSnapshot
+import com.elnino.host.model.NodeLifecycleState
 import com.elnino.host.model.ObservedClientEvent
 import com.elnino.host.model.RuntimeSnapshot
 import com.elnino.host.model.ServiceStatus
@@ -289,6 +328,7 @@ fun DashboardScreen(
     logs: List<LogEntry>,
     onRefreshNetwork: () -> Unit,
     onRunChecks: () -> Unit,
+    onSwitchMode: (HostMode) -> Unit,
     onCopyIp: (String) -> Unit,
     onStartHttp: () -> Unit,
     onStopHttp: () -> Unit,
@@ -299,47 +339,53 @@ fun DashboardScreen(
     onStartAll: () -> Unit,
     onStopAll: () -> Unit
 ) {
-    val externalVerified = observedClients.any { it.isExternalToPhone }
     val primaryAddr = network.addresses.firstOrNull { it.ipAddress == network.primaryIp }
+    val externalElNino = observedClients.any { it.isExternalToPhone && !it.isSelfTest }
+    val externalSelfTest = observedClients.any { it.isExternalToPhone && it.isSelfTest }
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text("ElNino Host", fontSize = 24.sp, fontWeight = FontWeight.SemiBold, color = InkPrimary)
-        Text("OnePlus 13R · Android 17 · ARM64 · Unrooted", fontSize = 13.sp, color = InkMuted)
+        Text("OnePlus 13R · Android 17 · ARM64 · Mode: \${config.hostMode.label}", fontSize = 13.sp, color = InkMuted)
 
-        // Hotspot Status & Local IP
-        Surface(
-            color = SurfaceCard,
-            shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(1.dp, LineHairline),
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        // Explicit warning banners when stub build or self-test mode is active
+        if (BuildConfig.IS_STUB_BUILD) {
+            Surface(color = Color(0xFF2B1215), shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, StateErr), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text("STUB APK — NO NODE.JS RUNTIME", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = StateErr)
+                    Text("Built with -Pelnino.allowStubBuild=true. Diagnostics work, but Node.js servers cannot start until arm64-v8a/libnode.so is linked.", fontSize = 11.5.sp, color = InkPrimary)
+                }
+            }
+        }
+        if (config.hostMode == HostMode.SELF_TEST) {
+            Surface(color = Color(0xFF2A1F0D), shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, StateWarn), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text("SELF-TEST MODE — NOT ORIGINAL ELNINO", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = StateWarn)
+                    Text("Self-test checks validate embedded Node.js networking only. Never treat these results as proof that the original ElNino server works.", fontSize = 11.5.sp, color = InkPrimary)
+                }
+            }
+        } else if (bundle != null && !bundle.entryFileFound) {
+            Surface(color = Color(0xFF2A1F0D), shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, StateWarn), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("ORIGINAL ELNINO ENTRY FILE MISSING", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = StateWarn)
+                    Text(bundle.entryValidationError ?: "Import your ElNino folder in Settings and choose the entry file (e.g. tools/host.js).", fontSize = 11.5.sp, color = InkPrimary)
+                    OutlinedButton(onClick = { onSwitchMode(HostMode.SELF_TEST) }, border = BorderStroke(1.dp, StateWarn)) {
+                        Text("Switch to SELF-TEST MODE", color = StateWarn, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        // Hotspot & IP card
+        Surface(color = SurfaceCard, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, LineHairline), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Hotspot: \${network.hotspotLifecycle.label}",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = if (network.hotspotActive) StateOk else StateWarn
-                        )
+                        Text("Hotspot: \${network.hotspotLifecycle.label}", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = if (network.hotspotActive) StateOk else StateWarn)
                         Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = network.primaryIp ?: "No AP / LAN IP",
-                            fontSize = 24.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Medium,
-                            color = InkPrimary
-                        )
+                        Text(network.primaryIp ?: "No AP / LAN IP", fontSize = 24.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium, color = InkPrimary)
                     }
                     Row {
                         if (network.primaryIp != null) {
@@ -352,173 +398,89 @@ fun DashboardScreen(
                         }
                     }
                 }
-                Text(
-                    text = "Interface: \${network.primaryInterface ?: "none"} · CIDR: /\${primaryAddr?.prefixLength ?: "-"} · MTU: \${primaryAddr?.mtu ?: "-"}",
-                    fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = InkMuted
-                )
+                Text("Interface: \${network.primaryInterface ?: "none"} · CIDR: /\${primaryAddr?.prefixLength ?: "-"} · MTU: \${primaryAddr?.mtu ?: "-"}", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = InkMuted)
             }
         }
 
-        // Batch controls
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(
-                onClick = onStartAll,
-                colors = ButtonDefaults.buttonColors(containerColor = AccentBlue),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.weight(1f)
-            ) { Text("Start All") }
-            OutlinedButton(
-                onClick = onStopAll,
-                border = BorderStroke(1.dp, LineHairline),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.weight(1f)
-            ) { Text("Stop All", color = InkPrimary) }
+            Button(onClick = onStartAll, colors = ButtonDefaults.buttonColors(containerColor = AccentBlue), shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(1f)) { Text("Start All") }
+            OutlinedButton(onClick = onStopAll, border = BorderStroke(1.dp, LineHairline), shape = RoundedCornerShape(10.dp), modifier = Modifier.weight(1f)) { Text("Stop All", color = InkPrimary) }
         }
 
-        // Node.js Runtime Status
-        Surface(
-            color = SurfaceCard,
-            shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(1.dp, LineHairline),
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        // Node.js Runtime card
+        Surface(color = SurfaceCard, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, LineHairline), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Node.js Runtime & Bundle", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = InkPrimary)
+                Text("Node.js Runtime Lifecycle", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = InkPrimary)
                 HorizontalDivider(color = LineHairline)
-                KvRow("Native Bridge ABI", runtime.nativeAbi, InkMuted)
+                KvRow("ABI", runtime.nativeAbi, InkMuted)
                 KvRow(
-                    "Embedded libnode.so",
-                    when {
-                        runtime.nodeProcessAlive -> "Running (\${runtime.nodeVersion ?: "active"})"
-                        runtime.embeddedNodeCompiled -> "Compiled (idle)"
-                        else -> "Missing at build"
-                    },
-                    when {
-                        runtime.nodeProcessAlive -> StateOk
-                        runtime.embeddedNodeCompiled -> InkPrimary
-                        else -> StateWarn
+                    "State",
+                    runtime.nodeLifecycle.label,
+                    when (runtime.nodeLifecycle) {
+                        NodeLifecycleState.READY -> StateOk
+                        NodeLifecycleState.STARTING -> StateWarn
+                        NodeLifecycleState.IDLE -> InkMuted
+                        else -> StateErr
                     }
                 )
-                KvRow(
-                    "ElNino Entry",
-                    if (bundle?.entryFileFound == true) "\${bundle.entryFileName} (passthrough)" else "Self-test (/health)",
-                    if (bundle?.entryFileFound == true) StateOk else StateWarn
-                )
+                if (runtime.nodeVersion != null) KvRow("Node", runtime.nodeVersion, InkPrimary)
+                if (runtime.lastExitCode != null) KvRow("Last Exit Code", runtime.lastExitCode.toString(), StateErr)
+                if (runtime.lastError != null) Text(runtime.lastError, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace, color = StateErr)
             }
         }
 
-        // Independent HTTP / HTTPS / DNS controls
-        ServiceCard(
-            title = "HTTP Server",
-            endpoint = "\${config.bindHost}:\${config.httpPort}",
-            status = runtime.httpStatus,
-            bound = runtime.httpBoundAddress,
-            error = runtime.httpError,
-            counter = "Requests: \${runtime.httpRequestCount}",
-            onStart = onStartHttp,
-            onStop = onStopHttp
-        )
-        ServiceCard(
-            title = "HTTPS Server",
-            endpoint = "\${config.bindHost}:\${config.httpsPort}",
-            status = runtime.httpsStatus,
-            bound = runtime.httpsBoundAddress,
-            error = runtime.httpsError,
-            counter = "Requests: \${runtime.httpsRequestCount}",
-            onStart = onStartHttps,
-            onStop = onStopHttps
-        )
-        ServiceCard(
-            title = "DNS Server (Unprivileged UDP)",
-            endpoint = "\${config.bindHost}:\${config.dnsPort}",
-            status = runtime.dnsStatus,
-            bound = runtime.dnsBoundAddress,
-            error = runtime.dnsError,
-            counter = "Queries: \${runtime.dnsQueryCount}",
-            onStart = onStartDns,
-            onStop = onStopDns
-        )
+        // Independent HTTP / HTTPS / DNS service cards
+        ServiceCard("HTTP Server", "\${config.bindHost}:\${config.httpPort}", runtime.httpStatus, runtime.httpBoundAddress, runtime.httpError, "Requests: \${runtime.httpRequestCount}", onStartHttp, onStopHttp)
+        ServiceCard("HTTPS Server", "\${config.bindHost}:\${config.httpsPort}", runtime.httpsStatus, runtime.httpsBoundAddress, runtime.httpsError, "Requests: \${runtime.httpsRequestCount}", onStartHttps, onStopHttps)
+        ServiceCard("DNS Server (UDP)", "\${config.bindHost}:\${config.dnsPort}", runtime.dnsStatus, runtime.dnsBoundAddress, runtime.dnsError, "Queries: \${runtime.dnsQueryCount}", onStartDns, onStopDns)
 
-        // DNS Diagnostic Status
-        Surface(
-            color = SurfaceCard,
-            shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(1.dp, LineHairline),
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        // DNS Diagnostic summary
+        Surface(color = SurfaceCard, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, LineHairline), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("DNS Diagnostics", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = InkPrimary)
                 HorizontalDivider(color = LineHairline)
-                KvRow(
-                    "Port 53 Bind",
-                    if (dnsReport == null) "Not probed" else if (dnsReport.port53UdpBindable) "Bindable" else "Blocked (EACCES)",
-                    if (dnsReport?.port53UdpBindable == true) StateOk else StateErr
-                )
-                KvRow(
-                    "UDP :\${config.dnsPort} Bind",
-                    if (dnsReport == null) "Not probed" else if (dnsReport.customPortBindable) "Bindable" else "Unavailable",
-                    if (dnsReport?.customPortBindable == true) StateOk else StateWarn
-                )
-                if (dnsReport != null) {
-                    Text(dnsReport.summary, fontSize = 12.sp, color = InkMuted)
-                }
+                KvRow("Port 53 Bind", if (dnsReport == null) "Not probed" else if (dnsReport.port53UdpBindable) "Bindable" else "Blocked (EACCES)", if (dnsReport?.port53UdpBindable == true) StateOk else StateErr)
+                KvRow("UDP :\${config.dnsPort} Bind", if (dnsReport == null) "Not probed" else if (dnsReport.customPortBindable) "Bindable" else "Unavailable", if (dnsReport?.customPortBindable == true) StateOk else StateWarn)
+                if (dnsReport != null) Text(dnsReport.summary, fontSize = 12.sp, color = InkMuted)
             }
         }
 
-        // 3-Tier Connectivity Summary
-        Surface(
-            color = SurfaceCard,
-            shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(1.dp, LineHairline),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // 3-Tier Reachability Summary
+        Surface(color = SurfaceCard, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, LineHairline), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("3-Tier Reachability", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = InkPrimary)
-                    OutlinedButton(onClick = onRunChecks, border = BorderStroke(1.dp, LineHairline)) {
-                        Text("Run Test", color = InkPrimary, fontSize = 12.sp)
-                    }
+                    OutlinedButton(onClick = onRunChecks, border = BorderStroke(1.dp, LineHairline)) { Text("Run Test", color = InkPrimary, fontSize = 12.sp) }
                 }
-                val t1Ok = connectivityChecks.any { it.tierLabel.startsWith("Tier 1") && it.reachable }
-                val t2Ok = connectivityChecks.any { it.tierLabel.startsWith("Tier 2") && it.reachable }
-                KvRow("Tier 1 · Local Loopback", if (t1Ok) "Reachable" else "Not reachable", if (t1Ok) StateOk else InkMuted)
-                KvRow("Tier 2 · Interface IP", if (t2Ok) "Reachable" else "Not reachable", if (t2Ok) StateOk else InkMuted)
+                val t1 = connectivityChecks.filter { it.tierLabel.startsWith("Tier 1") }
+                val t2 = connectivityChecks.filter { it.tierLabel.startsWith("Tier 2") }
+                KvRow("Tier 1 · Loopback", if (t1.any { it.reachable }) (if (t1.any { it.isSelfTest }) "Reachable (SELF-TEST)" else "Reachable") else "Not reachable", if (t1.any { it.reachable }) (if (t1.any { it.isSelfTest }) StateWarn else StateOk) else InkMuted)
+                KvRow("Tier 2 · Interface IP", if (t2.any { it.reachable }) (if (t2.any { it.isSelfTest }) "Reachable (SELF-TEST)" else "Reachable") else "Not reachable", if (t2.any { it.reachable }) (if (t2.any { it.isSelfTest }) StateWarn else StateOk) else InkMuted)
                 KvRow(
-                    "Tier 3 · External Hotspot Client",
-                    if (externalVerified) "\${runtime.externalClientCount} inbound" else "Awaiting remote client",
-                    if (externalVerified) StateOk else StateWarn
+                    "Tier 3 · Remote Device",
+                    when {
+                        externalElNino -> "\${runtime.externalElNinoClientCount} ElNino hit(s)"
+                        externalSelfTest -> "Self-test only (not ElNino)"
+                        else -> "Awaiting remote device"
+                    },
+                    when {
+                        externalElNino -> StateOk
+                        else -> StateWarn
+                    }
                 )
             }
         }
 
-        // Recent Live Logs preview
-        Surface(
-            color = SurfaceCard,
-            shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(1.dp, LineHairline),
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        // Recent Logs preview
+        Surface(color = SurfaceCard, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, LineHairline), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Recent Logs", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = InkPrimary)
                 HorizontalDivider(color = LineHairline)
                 val recent = logs.takeLast(5).asReversed()
-                if (recent.isEmpty()) {
-                    Text("No events logged yet.", fontSize = 12.sp, color = InkMuted)
-                } else {
-                    recent.forEach { entry ->
-                        val c = when (entry.level) {
-                            LogLevel.ERROR -> StateErr
-                            LogLevel.WARN -> StateWarn
-                            else -> InkMuted
-                        }
-                        Text(
-                            "[\${entry.source}] \${entry.message}",
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = c,
-                            maxLines = 2
-                        )
-                    }
+                if (recent.isEmpty()) Text("No events logged yet.", fontSize = 12.sp, color = InkMuted)
+                else recent.forEach { entry ->
+                    val c = when (entry.level) { LogLevel.ERROR -> StateErr; LogLevel.WARN -> StateWarn; else -> InkMuted }
+                    Text("[\${entry.source}] \${entry.message}", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = c, maxLines = 2)
                 }
             }
         }
@@ -538,16 +500,11 @@ private fun ServiceCard(
 ) {
     val color = when (status) {
         ServiceStatus.RUNNING -> StateOk
-        ServiceStatus.STARTING -> StateWarn
-        ServiceStatus.ERROR -> StateErr
+        ServiceStatus.STARTING, ServiceStatus.STOPPING -> StateWarn
+        ServiceStatus.ERROR, ServiceStatus.UNSUPPORTED -> StateErr
         ServiceStatus.STOPPED -> InkMuted
     }
-    Surface(
-        color = SurfaceCard,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, LineHairline),
-        modifier = Modifier.fillMaxWidth()
-    ) {
+    Surface(color = SurfaceCard, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, LineHairline), modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column {
@@ -557,10 +514,10 @@ private fun ServiceCard(
                 Text(status.label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = color)
             }
             if (bound != null) Text("Bound: \$bound", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = StateOk)
-            if (error != null) Text("Error: \$error", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = StateErr)
+            if (error != null) Text("\$error", fontSize = 11.5.sp, fontFamily = FontFamily.Monospace, color = StateErr)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(counter, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = InkMuted)
-                if (status == ServiceStatus.RUNNING || status == ServiceStatus.STARTING) {
+                if (status == ServiceStatus.RUNNING || status == ServiceStatus.STARTING || status == ServiceStatus.STOPPING) {
                     OutlinedButton(onClick = onStop, border = BorderStroke(1.dp, LineHairline)) { Text("Stop", color = InkPrimary) }
                 } else {
                     Button(onClick = onStart, colors = ButtonDefaults.buttonColors(containerColor = AccentBlue)) { Text("Start") }
@@ -583,7 +540,7 @@ private fun KvRow(label: String, value: String, valueColor: Color) {
     path: 'app/src/main/java/com/elnino/host/ui/screens/SetupGuideScreen.kt',
     category: 'Compose UI',
     language: 'kotlin',
-    description: 'Guided setup flow dynamically displaying live hotspot IP, HTTP/HTTPS/DNS URLs, and 3-tier verification instructions.',
+    description: 'Guided setup flow dynamically displaying live hotspot IP, HTTP/HTTPS/DNS endpoints, and self-test vs ElNino honesty reminder.',
     content: `package com.elnino.host.ui.screens
 
 import androidx.compose.foundation.BorderStroke
@@ -615,22 +572,19 @@ import com.elnino.host.ui.theme.SurfaceCard
 fun SetupGuideScreen(network: NetworkSnapshot, config: HostConfig) {
     val ip = network.primaryIp ?: "<phone-hotspot-ip>"
     val steps = listOf(
-        "1. Enable Personal Hotspot (Offline OK)" to
-            "Turn on Personal Hotspot in OxygenOS Settings (mobile data can stay OFF). Confirm Dashboard shows Hotspot: Active and IP \$ip.",
-        "2. Start HTTP, HTTPS & DNS Services" to
-            "Use unprivileged ports (\${config.httpPort} HTTP, \${config.httpsPort} HTTPS, \${config.dnsPort} UDP DNS). Privileged ports 53/80/443 return EACCES on stock unrooted Android.",
-        "3. Connect a Second Device or PS5 to the Hotspot" to
-            "Connect the client device to the OnePlus 13R Wi-Fi hotspot. Open http://\$ip:\${config.httpPort}/health or https://\$ip:\${config.httpsPort}/health to confirm Tier 3 external reachability.",
-        "4. PS5 DNS Port Limitation" to
-            "PS5 only sends DNS queries to UDP port 53 (owned by Android’s built-in dnsmasq). A stock unrooted phone cannot intercept port 53 for tethered clients unless an offline LAN/travel router forwards :53 → :\${config.dnsPort} and :443 → :\${config.httpsPort}."
+        "1. Import Original ElNino Directory" to
+            "Open Settings → Import ElNino Folder (or bundle into assets/elnino-host/ before building). Set your exact nested entry path, such as tools/host.js.",
+        "2. Enable Personal Hotspot (Offline OK)" to
+            "Turn on Personal Hotspot in OxygenOS Settings. Confirm Dashboard shows Hotspot: Active and IP \$ip.",
+        "3. Start Services & Check Status" to
+            "Unprivileged ports (\${config.httpPort} HTTP, \${config.httpsPort} HTTPS, \${config.dnsPort} UDP DNS) work without root. If an exported hook is missing, status honestly reads UNSUPPORTED.",
+        "4. Verify All Three Tiers Separately" to
+            "Tier 1 checks 127.0.0.1. Tier 2 checks \$ip from the phone itself. Tier 3 only passes when a second device on the hotspot connects — and SELF-TEST hits never count as ElNino proof."
     )
 
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
+    Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Hotspot & PS5 Setup", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = InkPrimary)
-        Text("Verify Tier 3 with a real client connected to the hotspot before claiming PS5 support.", fontSize = 13.sp, color = StateWarn)
+        Text("PS5 DNS uses UDP :53 (blocked on unrooted Android and occupied by dnsmasq). An offline LAN router forwarding :53 → :\${config.dnsPort} and :443 → :\${config.httpsPort} is required for automatic redirection.", fontSize = 13.sp, color = StateWarn)
 
         steps.forEach { (title, body) ->
             Surface(color = SurfaceCard, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, LineHairline), modifier = Modifier.fillMaxWidth()) {
@@ -745,7 +699,7 @@ fun LogsScreen(logs: List<LogEntry>, onClear: () -> Unit, onCopyAll: (String) ->
     path: 'app/src/main/java/com/elnino/host/ui/screens/DiagnosticsScreen.kt',
     category: 'Compose UI',
     language: 'kotlin',
-    description: 'Comprehensive diagnostics screen: port bind probes, raw RFC 1035 DNS resolution probes, Tier 1/2 HTTP/HTTPS checks, observed external hotspot clients, TLS cert SANs, and interfaces.',
+    description: 'Comprehensive diagnostics clearly separating self-test responses from original ElNino proof.',
     content: `package com.elnino.host.ui.screens
 
 import androidx.compose.foundation.BorderStroke
@@ -796,84 +750,85 @@ fun DiagnosticsScreen(
     onRunFullDiagnostics: () -> Unit,
     onRegenerateCert: () -> Unit
 ) {
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
+    Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("Diagnostics", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = InkPrimary)
-            Button(onClick = onRunFullDiagnostics, colors = ButtonDefaults.buttonColors(containerColor = AccentBlue)) {
-                Text("Run All Tests")
-            }
+            Button(onClick = onRunFullDiagnostics, colors = ButtonDefaults.buttonColors(containerColor = AccentBlue)) { Text("Run All Tests") }
         }
 
-        // Connectivity Tier 1 & 2 Probes
         Surface(color = SurfaceCard, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, LineHairline), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("HTTP / HTTPS Reachability Checks", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = InkPrimary)
+                Text("Tier 1 & Tier 2 HTTP / HTTPS Probes", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = InkPrimary)
                 HorizontalDivider(color = LineHairline)
-                if (connectivityChecks.isEmpty()) {
-                    Text("Tap Run All Tests to probe loopback & interface IP.", fontSize = 12.sp, color = InkMuted)
-                } else {
-                    connectivityChecks.forEach { c ->
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("\${c.tierLabel} · \${c.protocol}", fontSize = 12.sp, color = InkPrimary, fontWeight = FontWeight.Medium)
-                                Text(if (c.reachable) "OK" else "FAIL", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = if (c.reachable) StateOk else StateErr)
-                            }
-                            Text(c.url, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = InkMuted)
-                            Text(c.detail, fontSize = 11.sp, color = InkMuted)
+                if (connectivityChecks.isEmpty()) Text("Tap Run All Tests to probe loopback & interface IP.", fontSize = 12.sp, color = InkMuted)
+                else connectivityChecks.forEach { c ->
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("\${c.tierLabel} · \${c.protocol}", fontSize = 12.sp, color = InkPrimary, fontWeight = FontWeight.Medium)
+                            Text(
+                                when {
+                                    !c.reachable -> "FAIL"
+                                    c.isSelfTest -> "SELF-TEST"
+                                    else -> "OK"
+                                },
+                                fontSize = 12.sp, fontFamily = FontFamily.Monospace,
+                                color = when {
+                                    !c.reachable -> StateErr
+                                    c.isSelfTest -> StateWarn
+                                    else -> StateOk
+                                }
+                            )
                         }
+                        Text(c.url, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = InkMuted)
+                        Text(c.detail, fontSize = 11.sp, color = InkMuted)
                     }
                 }
             }
         }
 
-        // Tier 3: Real Observed Inbound Clients
         Surface(color = SurfaceCard, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, LineHairline), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Observed Inbound Clients (Tier 3 Proof)", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = InkPrimary)
+                Text("Tier 3 · Observed Inbound Clients", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = InkPrimary)
                 HorizontalDivider(color = LineHairline)
                 if (observedClients.isEmpty()) {
-                    Text("No inbound packets observed yet. Open http://<hotspot-ip>:<port>/health from another device.", fontSize = 12.sp, color = StateWarn)
+                    Text("No inbound packets observed yet. Tier 3 remains unverified until a remote device connects.", fontSize = 12.sp, color = StateWarn)
                 } else {
                     observedClients.take(8).forEach { ev ->
+                        val tag = when {
+                            ev.isExternalToPhone && !ev.isSelfTest -> "[EXTERNAL ELNINO]"
+                            ev.isExternalToPhone && ev.isSelfTest -> "[EXTERNAL SELF-TEST]"
+                            else -> "[local]"
+                        }
                         Text(
-                            "\${ev.clientIp} · \${ev.protocol} \${ev.path}\${if (ev.isExternalToPhone) " [EXTERNAL]" else " [local]"}",
+                            "\${ev.clientIp} · \${ev.protocol} \${ev.path} \$tag",
                             fontSize = 11.5.sp, fontFamily = FontFamily.Monospace,
-                            color = if (ev.isExternalToPhone) StateOk else InkMuted
+                            color = if (ev.isExternalToPhone && !ev.isSelfTest) StateOk else if (ev.isSelfTest) StateWarn else InkMuted
                         )
                     }
                 }
             }
         }
 
-        // DNS Diagnostics (RFC 1035)
         Surface(color = SurfaceCard, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, LineHairline), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("DNS Resolution & Port 53 Audit", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = InkPrimary)
                 HorizontalDivider(color = LineHairline)
-                if (dnsReport == null) {
-                    Text("No DNS report yet.", fontSize = 12.sp, color = InkMuted)
-                } else {
+                if (dnsReport == null) Text("No DNS report yet.", fontSize = 12.sp, color = InkMuted)
+                else {
                     Text(dnsReport.summary, fontSize = 12.sp, color = InkPrimary)
                     dnsReport.probes.forEach { p ->
                         Column {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("\${p.targetLabel}", fontSize = 12.sp, color = InkPrimary)
+                                Text(p.targetLabel, fontSize = 12.sp, color = InkPrimary)
                                 Text(if (p.reachable) (p.rcode ?: "OK") else "NO REPLY", fontSize = 11.5.sp, fontFamily = FontFamily.Monospace, color = if (p.reachable) StateOk else StateErr)
                             }
-                            Text(
-                                "\${p.targetIp}:\${p.targetPort} · \${p.latencyMs}ms · \${if (p.resolvedIps.isNotEmpty()) p.resolvedIps.joinToString(",") else (p.error ?: "no A records")}",
-                                fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = InkMuted
-                            )
+                            Text("\${p.targetIp}:\${p.targetPort} · \${p.latencyMs}ms · \${if (p.resolvedIps.isNotEmpty()) p.resolvedIps.joinToString(",") else (p.error ?: "no A records")}", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = InkMuted)
                         }
                     }
                 }
             }
         }
 
-        // Raw Socket Bind Probes
         Surface(color = SurfaceCard, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, LineHairline), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Socket Bind Probes", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = InkPrimary)
@@ -884,17 +839,12 @@ fun DiagnosticsScreen(
                             Text("\${p.protocol} :\${p.port}", fontSize = 13.sp, fontFamily = FontFamily.Monospace, color = InkPrimary)
                             Text(p.message, fontSize = 11.sp, color = InkMuted)
                         }
-                        Text(
-                            if (p.bindable) "BINDABLE" else (p.errnoName ?: "BLOCKED"),
-                            fontSize = 12.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold,
-                            color = if (p.bindable) StateOk else StateErr
-                        )
+                        Text(if (p.bindable) "BINDABLE" else (p.errnoName ?: "BLOCKED"), fontSize = 12.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, color = if (p.bindable) StateOk else StateErr)
                     }
                 }
             }
         }
 
-        // TLS Cert Inspector
         Surface(color = SurfaceCard, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, LineHairline), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -906,20 +856,13 @@ fun DiagnosticsScreen(
             }
         }
 
-        // Active IPv4 Interfaces
         Surface(color = SurfaceCard, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, LineHairline), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Active IPv4 Interfaces", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = InkPrimary)
                 network.addresses.forEach { addr ->
-                    Text(
-                        "\${addr.interfaceName.padEnd(9)} \${addr.ipAddress}/\${addr.prefixLength} mtu=\${addr.mtu}\${if (addr.isHotspotLikely) " [AP]" else ""}",
-                        fontSize = 11.5.sp, fontFamily = FontFamily.Monospace,
-                        color = if (addr.isHotspotLikely) StateOk else InkMuted
-                    )
+                    Text("\${addr.interfaceName.padEnd(9)} \${addr.ipAddress}/\${addr.prefixLength} mtu=\${addr.mtu}\${if (addr.isHotspotLikely) " [AP]" else ""}", fontSize = 11.5.sp, fontFamily = FontFamily.Monospace, color = if (addr.isHotspotLikely) StateOk else InkMuted)
                 }
-                if (network.systemDnsServers.isNotEmpty()) {
-                    Text("System DNS: \${network.systemDnsServers.joinToString(", ")}", fontSize = 11.5.sp, fontFamily = FontFamily.Monospace, color = InkMuted)
-                }
+                if (network.systemDnsServers.isNotEmpty()) Text("System DNS: \${network.systemDnsServers.joinToString(", ")}", fontSize = 11.5.sp, fontFamily = FontFamily.Monospace, color = InkMuted)
             }
         }
     }
@@ -930,7 +873,7 @@ fun DiagnosticsScreen(
     path: 'app/src/main/java/com/elnino/host/ui/screens/SettingsScreen.kt',
     category: 'Compose UI',
     language: 'kotlin',
-    description: 'Editable bind host, HTTP/HTTPS/DNS ports, ElNino entry file path, WakeLock toggle, auto-cert SAN refresh, and LocalOnlyHotspot control.',
+    description: 'Settings with HostMode selector (Original ElNino vs SELF-TEST MODE), SAF directory import button, nested entry file picker (e.g. tools/host.js), live validation, and port config.',
     content: `package com.elnino.host.ui.screens
 
 import androidx.compose.foundation.BorderStroke
@@ -946,6 +889,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -963,23 +907,31 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.elnino.host.model.ElNinoBundleInfo
 import com.elnino.host.model.HostConfig
+import com.elnino.host.model.HostMode
 import com.elnino.host.model.LocalHotspotState
 import com.elnino.host.ui.theme.AccentBlue
 import com.elnino.host.ui.theme.InkMuted
 import com.elnino.host.ui.theme.InkPrimary
 import com.elnino.host.ui.theme.LineHairline
 import com.elnino.host.ui.theme.StateErr
+import com.elnino.host.ui.theme.StateOk
+import com.elnino.host.ui.theme.StateWarn
 import com.elnino.host.ui.theme.SurfaceCard
 
 @Composable
 fun SettingsScreen(
     config: HostConfig,
+    bundle: ElNinoBundleInfo?,
+    importStatus: String?,
     localHotspot: LocalHotspotState,
+    onImportFolderClick: () -> Unit,
     onSave: (HostConfig) -> Unit,
     onStartHotspot: () -> Unit,
     onStopHotspot: () -> Unit
 ) {
+    var hostMode by remember(config) { mutableStateOf(config.hostMode) }
     var bindHost by remember(config) { mutableStateOf(config.bindHost) }
     var httpPort by remember(config) { mutableStateOf(config.httpPort.toString()) }
     var httpsPort by remember(config) { mutableStateOf(config.httpsPort.toString()) }
@@ -988,11 +940,47 @@ fun SettingsScreen(
     var wakeLock by remember(config) { mutableStateOf(config.enableWakeLock) }
     var autoCert by remember(config) { mutableStateOf(config.autoRegenerateCertOnIpChange) }
 
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
+    Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text("Host Settings", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = InkPrimary)
+
+        // Original ElNino Integration & SAF Import
+        Surface(color = SurfaceCard, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, LineHairline), modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Original ElNino Directory", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = InkPrimary)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = hostMode == HostMode.ELNINO, onClick = { hostMode = HostMode.ELNINO }, label = { Text("Original ElNino") })
+                    FilterChip(selected = hostMode == HostMode.SELF_TEST, onClick = { hostMode = HostMode.SELF_TEST }, label = { Text("SELF-TEST MODE") })
+                }
+                OutlinedButton(onClick = onImportFolderClick, border = BorderStroke(1.dp, LineHairline), modifier = Modifier.fillMaxWidth()) {
+                    Text("Import ElNino Folder (SAF)", color = InkPrimary)
+                }
+                if (importStatus != null) Text(importStatus, fontSize = 12.sp, color = StateOk)
+
+                OutlinedTextField(
+                    value = entryFile,
+                    onValueChange = { entryFile = it },
+                    label = { Text("Entry File (nested OK, e.g. tools/host.js)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (bundle != null) {
+                    Text(
+                        if (bundle.entryFileFound) "Validated: elnino-host/\${bundle.entryFileName}"
+                        else (bundle.entryValidationError ?: "Entry file missing"),
+                        fontSize = 11.5.sp, fontFamily = FontFamily.Monospace,
+                        color = if (bundle.entryFileFound) StateOk else StateWarn
+                    )
+                    if (bundle.discoveredJsFiles.isNotEmpty()) {
+                        Text("Discovered JS files (tap to select):", fontSize = 11.5.sp, color = InkMuted)
+                        bundle.discoveredJsFiles.take(8).forEach { rel ->
+                            OutlinedButton(onClick = { entryFile = rel }, border = BorderStroke(1.dp, LineHairline), modifier = Modifier.fillMaxWidth()) {
+                                Text(rel, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, color = InkPrimary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         Surface(color = SurfaceCard, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, LineHairline), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1002,7 +990,6 @@ fun SettingsScreen(
                     OutlinedTextField(value = httpsPort, onValueChange = { httpsPort = it }, label = { Text("HTTPS Port") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
                 }
                 OutlinedTextField(value = dnsPort, onValueChange = { dnsPort = it }, label = { Text("DNS Diagnostic Port (UDP)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = entryFile, onValueChange = { entryFile = it }, label = { Text("ElNino Node.js Entry File") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Keep CPU & Wi-Fi Awake", color = InkPrimary, fontSize = 14.sp)
                     Switch(checked = wakeLock, onCheckedChange = { wakeLock = it })
@@ -1015,6 +1002,7 @@ fun SettingsScreen(
                     onClick = {
                         onSave(
                             HostConfig(
+                                hostMode = hostMode,
                                 bindHost = bindHost,
                                 httpPort = httpPort.toIntOrNull() ?: 8080,
                                 httpsPort = httpsPort.toIntOrNull() ?: 8443,
@@ -1034,7 +1022,6 @@ fun SettingsScreen(
         Surface(color = SurfaceCard, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, LineHairline), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Offline LocalOnlyHotspot Helper", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = InkPrimary)
-                Text("Starts a randomized local AP with no internet. System Personal Hotspot is preferred for stable SSID/password.", fontSize = 12.sp, color = InkMuted)
                 if (localHotspot.active) {
                     Text("SSID: \${localHotspot.ssid}", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = InkPrimary)
                     Text("Pass: \${localHotspot.passphrase}", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = InkPrimary)
@@ -1053,7 +1040,7 @@ fun SettingsScreen(
     path: 'app/src/main/java/com/elnino/host/MainActivity.kt',
     category: 'Compose UI',
     language: 'kotlin',
-    description: 'Single-activity Compose host wiring runtime permissions and all 5 dark navigation tabs with real StateFlow data.',
+    description: 'Single-activity Compose host registering OpenDocumentTree for SAF folder import plus runtime permissions and 5-tab dark navigation.',
     content: `package com.elnino.host
 
 import android.Manifest
@@ -1109,6 +1096,12 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestMultiplePermissions()
     ) { vm.refreshNetwork() }
 
+    private val folderImportLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) vm.importElNinoFolder(uri)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -1129,6 +1122,7 @@ class MainActivity : ComponentActivity() {
                 val probes by vm.probes.collectAsState()
                 val certStatus by vm.certStatus.collectAsState()
                 val hotspot by vm.localHotspot.collectAsState()
+                val importStatus by vm.importStatus.collectAsState()
 
                 Scaffold(
                     containerColor = CanvasBg,
@@ -1165,6 +1159,7 @@ class MainActivity : ComponentActivity() {
                                 logs = logs,
                                 onRefreshNetwork = vm::refreshNetwork,
                                 onRunChecks = vm::runFullDiagnostics,
+                                onSwitchMode = vm::switchMode,
                                 onCopyIp = { vm.copyToClipboard("Hotspot IP", it) },
                                 onStartHttp = vm::startHttp,
                                 onStopHttp = vm::stopHttp,
@@ -1193,7 +1188,10 @@ class MainActivity : ComponentActivity() {
                             )
                             HostTab.SETTINGS -> SettingsScreen(
                                 config = config,
+                                bundle = bundle,
+                                importStatus = importStatus,
                                 localHotspot = hotspot,
+                                onImportFolderClick = { folderImportLauncher.launch(null) },
                                 onSave = vm::saveConfig,
                                 onStartHotspot = vm::startLocalOnlyHotspot,
                                 onStopHotspot = vm::stopLocalOnlyHotspot

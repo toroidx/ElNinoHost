@@ -32,6 +32,7 @@ export default function ProjectExplorerView({
   const [activePath, setActivePath] = useState<string>(ALL_PROJECT_FILES[0].path);
   const [copied, setCopied] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
 
   const filteredFiles = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -71,34 +72,55 @@ export default function ProjectExplorerView({
 
   const totalBytes = customAssets.reduce((sum, a) => sum + a.size, 0);
   const lineCount = activeFile.content.split('\n').length;
+  const attachedJsPaths = customAssets
+    .map((a) => a.relativePath)
+    .filter((p) => p.toLowerCase().endsWith('.js'))
+    .sort();
+  const normalizedEntry = entryFile.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+  const entryValid =
+    customAssets.length > 0 &&
+    normalizedEntry.length > 0 &&
+    !normalizedEntry.includes('..') &&
+    customAssets.some((a) => a.relativePath === normalizedEntry);
 
   return (
     <div className="space-y-6">
       {/* Unmodified ElNino Node.js Drop-in Bundler */}
       <section className="bg-[#11141A] border border-white/[0.08] rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-        <div className="space-y-1.5 max-w-2xl">
+        <div className="space-y-2 max-w-2xl">
           <h2 className="text-[16px] font-semibold text-[#E8ECF2]">
-            Bundle your existing ElNino Node.js files verbatim
+            Import original ElNino directory (nested paths supported)
           </h2>
           <p className="text-[13px] text-[#939CAD] leading-relaxed">
-            Attach your existing ElNino host files (<code className="text-[#E8ECF2]">server.js</code>, DNS script, static HTML/JS payloads). Nothing is uploaded to any server or rewritten—they are injected straight into{' '}
-            <code className="text-[#E8ECF2]">app/src/main/assets/elnino-host/</code> inside your downloaded Android Studio ZIP.
+            Import your full ElNino directory verbatim—including nested entry files like <code className="text-[#E8ECF2]">tools/host.js</code>—into{' '}
+            <code className="text-[#E8ECF2]">app/src/main/assets/elnino-host/</code> inside your downloaded ZIP. Nothing leaves your browser.
           </p>
           {customAssets.length > 0 && (
-            <div className="flex flex-wrap items-center gap-3 pt-1 text-[12px] font-mono text-emerald-400">
-              <span>{customAssets.length} files attached</span>
-              <span className="text-white/20" aria-hidden="true">·</span>
-              <span>{(totalBytes / 1024).toFixed(1)} KB</span>
-              <span className="text-white/20" aria-hidden="true">·</span>
-              <label className="inline-flex items-center gap-1.5 text-[#939CAD]">
-                Entry file:
+            <div className="space-y-2 pt-1">
+              <div className="flex flex-wrap items-center gap-3 text-[12px] font-mono text-emerald-400">
+                <span>{customAssets.length} files attached</span>
+                <span className="text-white/20" aria-hidden="true">·</span>
+                <span>{(totalBytes / 1024).toFixed(1)} KB</span>
+                <span className="text-white/20" aria-hidden="true">·</span>
+                <span className={entryValid ? 'text-emerald-400' : 'text-amber-400'}>
+                  {entryValid ? `Entry verified: ${normalizedEntry}` : 'Select or enter a valid entry .js path'}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-[12px]">
                 <input
                   type="text"
+                  list="elnino-js-entries"
                   value={entryFile}
                   onChange={(e) => onEntryFileChange(e.target.value)}
-                  className="bg-[#090B0E] border border-white/[0.12] rounded px-2 py-0.5 text-[#E8ECF2] w-32 focus:outline-none focus:border-blue-500"
+                  placeholder="tools/host.js"
+                  className="bg-[#090B0E] border border-white/[0.12] rounded px-2.5 py-1 text-[#E8ECF2] font-mono w-64 focus:outline-none focus:border-blue-500"
                 />
-              </label>
+                <datalist id="elnino-js-entries">
+                  {attachedJsPaths.map((p) => (
+                    <option key={p} value={p} />
+                  ))}
+                </datalist>
+              </div>
             </div>
           )}
         </div>
@@ -116,12 +138,31 @@ export default function ProjectExplorerView({
               }
             }}
           />
+          <input
+            ref={folderInputRef}
+            type="file"
+            multiple
+            {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files && e.target.files.length > 0) {
+                onAddAssets(e.target.files);
+                e.target.value = '';
+              }
+            }}
+          />
           <button
-            onClick={() => fileInputRef.current?.click()}
+            onClick={() => folderInputRef.current?.click()}
             className="inline-flex items-center gap-2 px-3.5 py-2 text-[13px] font-medium text-[#E8ECF2] bg-[#171B22] hover:bg-[#1E2430] border border-white/[0.1] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <FolderUp className="w-4 h-4" />
-            Attach Files
+            Import Folder
+          </button>
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            className="inline-flex items-center gap-2 px-3 py-2 text-[13px] text-[#939CAD] hover:text-[#E8ECF2] border border-white/[0.08] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Add Files
           </button>
           {customAssets.length > 0 && (
             <button
