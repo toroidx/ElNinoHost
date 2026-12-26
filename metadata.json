@@ -1,0 +1,6 @@
+{
+  "name": "ElNino Host Studio",
+  "description": "Architecture blueprint, unrooted Android networking analysis, and complete downloadable Kotlin Android Studio project for hosting ElNino locally from OnePlus 13R (ARM64, Android 8–17).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
