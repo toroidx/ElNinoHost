@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">ElNino Host</string>
+    <string name="service_channel_name">Local Host Service</string>
+    <string name="service_channel_desc">Keeps embedded Node.js HTTP, HTTPS, and DNS diagnostic services active on the local network.</string>
+</resources>

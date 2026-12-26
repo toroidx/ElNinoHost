@@ -1,0 +1,20 @@
+Place your original unmodified ElNino Node.js directory here:
+
+  app/src/main/assets/elnino-host/
+
+Nested paths are supported (for example: app/src/main/assets/elnino-host/tools/host.js).
+Do NOT delete android-bridge.js or bridge-selftest.js.
+
+Or import your directory directly on the phone via:
+  Settings -> Import ElNino Folder (uses Android Storage Access Framework).
+
+Optional elnino.config.json example:
+{
+  "entryFile": "tools/host.js",
+  "hostEnv": "HOST",
+  "httpPortEnv": "HTTP_PORT",
+  "httpsPortEnv": "HTTPS_PORT",
+  "dnsPortEnv": "DNS_PORT",
+  "certPathEnv": "SSL_CERT_PATH",
+  "keyPathEnv": "SSL_KEY_PATH"
+}

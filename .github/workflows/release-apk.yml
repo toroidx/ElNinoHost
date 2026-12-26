@@ -1,0 +1,195 @@
+name: Build & Release Standalone ARM64 APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      strict_16kb_align:
+        description: 'Fail if libnode.so LOAD alignment is below 0x4000 (16 KB). Official nodejs-mobile v18.20.4 is 0x1000.'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  PROJECT_DIR: 'ElNinoHost'
+  SOURCE_ZIP: 'ElNinoHost-AndroidStudio-with-source.zip'
+  ANDROID_COMPILE_SDK: '36'
+  ANDROID_BUILD_TOOLS: '36.0.0'
+  ANDROID_NDK_VERSION: '27.2.12479018'
+  CMAKE_VERSION: '3.22.1'
+  GRADLE_VERSION: '8.11.1'
+  ELNINO_ENTRY_FILE: 'tools/host.js'
+  DEFAULT_LIBNODE_URL: 'https://github.com/nodejs-mobile/nodejs-mobile/releases/download/v18.20.4/nodejs-mobile-v18.20.4-android.zip'
+  DEFAULT_LIBNODE_SHA256: 'bd7321eaa1a7602fbe0bb87302df2d79d87835cf4363fbdd17c350dbb485c2af'
+
+jobs:
+  build-release-apk:
+    name: Build Signed Standalone ARM64 APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ensure Android project directory is present
+        run: |
+          if [ -f "${PROJECT_DIR}/app/build.gradle.kts" ]; then
+            echo "Using extracted Android project at ${PROJECT_DIR}/"
+          elif [ -f "${SOURCE_ZIP}" ]; then
+            echo "Extracting ${SOURCE_ZIP}..."
+            unzip -q -o "${SOURCE_ZIP}" -d .
+          else
+            echo "::error::Neither ${PROJECT_DIR}/app/build.gradle.kts nor ${SOURCE_ZIP} was found in the repository."
+            exit 1
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Android SDK, NDK r27c, and CMake
+        uses: android-actions/setup-android@v3
+        with:
+          packages: |
+            platform-tools
+            platforms;android-${{ env.ANDROID_COMPILE_SDK }}
+            build-tools;${{ env.ANDROID_BUILD_TOOLS }}
+            ndk;${{ env.ANDROID_NDK_VERSION }}
+            cmake;${{ env.CMAKE_VERSION }}
+
+      - name: Resolve Android NDK path
+        run: |
+          NDK_PATH="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}"
+          if [ ! -d "$NDK_PATH" ]; then
+            echo "::error::Android NDK not found at $NDK_PATH"
+            exit 1
+          fi
+          echo "ANDROID_NDK_HOME=$NDK_PATH" >> "$GITHUB_ENV"
+
+      - name: Make scripts executable
+        run: chmod +x scripts/fetch-libnode.sh scripts/verify-release-inputs.sh
+
+      - name: Install ARM64 libnode.so & Node.js headers
+        env:
+          LIBNODE_RELEASE_URL: ${{ vars.LIBNODE_RELEASE_URL || env.DEFAULT_LIBNODE_URL }}
+          LIBNODE_RELEASE_SHA256: ${{ vars.LIBNODE_RELEASE_SHA256 || (vars.LIBNODE_RELEASE_URL && '' || env.DEFAULT_LIBNODE_SHA256) }}
+        run: |
+          if [ -f "${PROJECT_DIR}/app/src/main/jniLibs/arm64-v8a/libnode.so" ] && [ -f "${PROJECT_DIR}/app/src/main/cpp/include/node/node.h" ]; then
+            echo "Using existing libnode.so and Node.js headers inside ${PROJECT_DIR}/"
+          else
+            ./scripts/fetch-libnode.sh --project-dir "${PROJECT_DIR}"
+          fi
+
+      - name: Verify embedded Node.js runtime & original ElNino assets
+        env:
+          STRICT_16KB_ALIGN: ${{ github.event.inputs.strict_16kb_align || vars.STRICT_16KB_ALIGN || 'false' }}
+        run: |
+          ./scripts/verify-release-inputs.sh --project-dir "${PROJECT_DIR}" --entry "${ELNINO_ENTRY_FILE}"
+
+      - name: Reject stub build configuration
+        run: |
+          if grep -Eiq '^\s*elnino\.allowStubBuild\s*=\s*true' "${PROJECT_DIR}/gradle.properties"; then
+            echo "::error::${PROJECT_DIR}/gradle.properties enables elnino.allowStubBuild=true. Release builds must link real libnode.so."
+            exit 1
+          fi
+
+      - name: Ensure Gradle wrapper exists
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          if [ ! -f "./gradlew" ]; then
+            SYS_GRADLE="$(command -v gradle || true)"
+            if [ -n "$SYS_GRADLE" ]; then
+              gradle wrapper --gradle-version "${GRADLE_VERSION}"
+            else
+              curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o "$RUNNER_TEMP/gradle.zip"
+              unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+              "$RUNNER_TEMP/gradle-${GRADLE_VERSION}/bin/gradle" wrapper --gradle-version "${GRADLE_VERSION}"
+            fi
+          fi
+          chmod +x ./gradlew
+
+      - name: Decode Android signing keystore from GitHub Secrets
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "::error::Missing signing secrets. Add ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD in repository Secrets."
+            exit 1
+          fi
+          KEYSTORE_FILE="$RUNNER_TEMP/elnino-release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+          echo "ELNINO_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+
+      - name: Build signed standalone ARM64 release APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        env:
+          ELNINO_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ELNINO_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ELNINO_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ELNINO_DEFAULT_ENTRY_FILE: ${{ env.ELNINO_ENTRY_FILE }}
+        run: |
+          ./gradlew clean assembleRelease \
+            --no-daemon \
+            --stacktrace \
+            -Pelnino.allowStubBuild=false \
+            -Pelnino.entryFile="${ELNINO_ENTRY_FILE}"
+
+      - name: Verify packaged APK contents & compute SHA-256
+        id: apk
+        env:
+          STRICT_16KB_ALIGN: ${{ github.event.inputs.strict_16kb_align || vars.STRICT_16KB_ALIGN || 'false' }}
+        run: |
+          APK_PATH="$(find "${PROJECT_DIR}/app/build/outputs/apk/release" -maxdepth 1 -name '*.apk' | head -n 1)"
+          if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
+            echo "::error::Release APK not found under ${PROJECT_DIR}/app/build/outputs/apk/release/"
+            exit 1
+          fi
+          ./scripts/verify-release-inputs.sh --project-dir "${PROJECT_DIR}" --entry "${ELNINO_ENTRY_FILE}" --apk "$APK_PATH"
+          VERSION_TAG="${GITHUB_REF_NAME#v}"
+          OUT_NAME="ElNinoHost-${VERSION_TAG:-dev}-arm64-v8a-release.apk"
+          mkdir -p dist
+          cp "$APK_PATH" "dist/${OUT_NAME}"
+          (cd dist && sha256sum "${OUT_NAME}" > SHA256SUMS.txt)
+          echo "apk_path=dist/${OUT_NAME}" >> "$GITHUB_OUTPUT"
+          cat dist/SHA256SUMS.txt
+
+      - name: Verify APK signature with apksigner
+        run: |
+          APKSIGNER="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools/${ANDROID_BUILD_TOOLS}/apksigner"
+          "$APKSIGNER" verify --verbose --print-certs "${{ steps.apk.outputs.apk_path }}"
+
+      - name: Upload APK build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ElNinoHost-arm64-release
+          path: |
+            ${{ steps.apk.outputs.apk_path }}
+            dist/SHA256SUMS.txt
+          retention-days: 30
+
+      - name: Publish GitHub Release (on version tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            ${{ steps.apk.outputs.apk_path }}
+            dist/SHA256SUMS.txt
+
+      - name: Remove decoded signing keystore
+        if: always()
+        run: |
+          if [ -n "${ELNINO_KEYSTORE_PATH:-}" ] && [ -f "$ELNINO_KEYSTORE_PATH" ]; then
+            rm -f "$ELNINO_KEYSTORE_PATH"
+          fi
