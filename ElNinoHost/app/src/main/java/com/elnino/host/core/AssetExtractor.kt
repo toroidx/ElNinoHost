@@ -21,17 +21,47 @@ class AssetExtractor(private val context: Context) {
 
     private val bridgeFiles = setOf("android-bridge.js", "bridge-selftest.js", "DROP_ELNINO_FILES_HERE.txt")
 
+    private val requiredOfflineFiles = listOf(
+        "android-bridge.js",
+        "tools/host.js",
+        "index.html",
+        "styles.css",
+        "project-logo.png",
+        "certs/localhost.pem",
+        "elfldr.elf",
+        "payloads/pldmgr_v0.6.6.elf",
+        "src/main.js",
+        "src/core.js",
+        "src/userland.js",
+        "src/firmware/supported.js",
+        "src/firmware/impl.js"
+    )
+
+    fun findMissingRequiredFiles(): List<String> {
+        return requiredOfflineFiles.filter { rel ->
+            val f = File(targetRoot, rel)
+            !f.exists() || !f.isFile || f.length() <= 0L
+        }
+    }
+
     fun ensureExtracted(configuredEntry: String, activeMode: HostMode): ElNinoBundleInfo {
         val currentVersion = "${BuildConfig.VERSION_CODE}-${BuildConfig.VERSION_NAME}"
+        val missingBefore = findMissingRequiredFiles()
         val needsExtract = !targetRoot.exists() ||
             !stampFile.exists() ||
-            stampFile.readText().trim() != currentVersion
+            stampFile.readText().trim() != currentVersion ||
+            missingBefore.isNotEmpty()
 
         if (needsExtract) {
             targetRoot.mkdirs()
             val copied = copyAssetTree("elnino-host", targetRoot)
-            stampFile.writeText(currentVersion)
-            LogStore.info("Assets", "Extracted $copied files into ${targetRoot.absolutePath}")
+            val missingAfter = findMissingRequiredFiles()
+            if (missingAfter.isEmpty()) {
+                stampFile.writeText(currentVersion)
+                LogStore.info("Assets", "Extracted and verified $copied offline files in ${targetRoot.absolutePath}")
+            } else {
+                LogStore.error("Assets", "Offline asset verification failed after extraction. Missing: ${missingAfter.joinToString(", ")}")
+            }
         }
 
         return inspect(configuredEntry, activeMode)
@@ -52,6 +82,7 @@ class AssetExtractor(private val context: Context) {
             .filter { it.isFile && !it.name.startsWith(".") }
             .count()
 
+        val missing = findMissingRequiredFiles()
         val (valid, error) = validateEntry(normalized)
         return ElNinoBundleInfo(
             extractedDirPath = targetRoot.absolutePath,
@@ -60,7 +91,9 @@ class AssetExtractor(private val context: Context) {
             entryValidationError = error,
             discoveredJsFiles = discoveredJs,
             fileCount = totalFiles,
-            activeHostMode = activeMode
+            activeHostMode = activeMode,
+            offlineAssetsVerified = missing.isEmpty() && valid,
+            missingRequiredFiles = missing
         )
     }
 

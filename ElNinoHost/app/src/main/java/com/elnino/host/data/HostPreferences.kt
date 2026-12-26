@@ -40,7 +40,7 @@ class HostPreferences(private val context: Context) {
             httpPort = prefs[Keys.HTTP_PORT] ?: 8080,
             httpsPort = prefs[Keys.HTTPS_PORT] ?: 8443,
             dnsPort = prefs[Keys.DNS_PORT] ?: 8053,
-            upstreamDns = prefs[Keys.UPSTREAM_DNS] ?: "192.168.2.1",
+            upstreamDns = prefs[Keys.UPSTREAM_DNS] ?: "127.0.0.1",
             entryFile = prefs[Keys.ENTRY_FILE] ?: BuildConfig.ELNINO_DEFAULT_ENTRY_FILE,
             enableWakeLock = prefs[Keys.WAKE_LOCK] ?: true,
             autoRegenerateCertOnIpChange = prefs[Keys.AUTO_CERT] ?: true
@@ -54,7 +54,7 @@ class HostPreferences(private val context: Context) {
             prefs[Keys.HTTP_PORT] = config.httpPort.coerceIn(1, 65535)
             prefs[Keys.HTTPS_PORT] = config.httpsPort.coerceIn(1, 65535)
             prefs[Keys.DNS_PORT] = config.dnsPort.coerceIn(1, 65535)
-            prefs[Keys.UPSTREAM_DNS] = config.upstreamDns.trim().ifEmpty { "192.168.2.1" }
+            prefs[Keys.UPSTREAM_DNS] = config.upstreamDns.trim().ifEmpty { "127.0.0.1" }
             prefs[Keys.ENTRY_FILE] = config.entryFile.trim().replace('\\', '/').removePrefix("./").removePrefix("/")
             prefs[Keys.WAKE_LOCK] = config.enableWakeLock
             prefs[Keys.AUTO_CERT] = config.autoRegenerateCertOnIpChange

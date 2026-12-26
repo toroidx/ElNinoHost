@@ -78,7 +78,8 @@ data class HostConfig(
     val httpPort: Int = 8080,
     val httpsPort: Int = 8443,
     val dnsPort: Int = 8053,
-    val upstreamDns: String = "192.168.2.1",
+    // Loopback default avoids 3s DNS forwarding timeouts against unreachable LAN routers when offline.
+    val upstreamDns: String = "127.0.0.1",
     // Defaults to packaged entry point ("tools/host.js"); overridable in Settings.
     val entryFile: String = BuildConfig.ELNINO_DEFAULT_ENTRY_FILE,
     val enableWakeLock: Boolean = true,
@@ -92,7 +93,9 @@ data class ElNinoBundleInfo(
     val entryValidationError: String?,
     val discoveredJsFiles: List<String>,
     val fileCount: Int,
-    val activeHostMode: HostMode
+    val activeHostMode: HostMode,
+    val offlineAssetsVerified: Boolean = false,
+    val missingRequiredFiles: List<String> = emptyList()
 )
 
 data class CertStatus(

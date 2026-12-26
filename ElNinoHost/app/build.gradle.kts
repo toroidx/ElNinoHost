@@ -138,7 +138,7 @@ android {
 
 val verifyStandaloneReleaseInputs = tasks.register("verifyStandaloneReleaseInputs") {
     group = "verification"
-    description = "Verifies ARM64 libnode.so, Node headers, and original ElNino entry file before release build."
+    description = "Verifies ARM64 libnode.so, Node headers, and all required offline ElNino runtime files before release build."
     doLast {
         if (allowStubBuild) {
             throw GradleException(
@@ -146,10 +146,29 @@ val verifyStandaloneReleaseInputs = tasks.register("verifyStandaloneReleaseInput
                     "A standalone release must embed real ARM64 libnode.so."
             )
         }
+        val assetsRoot = file("src/main/assets/elnino-host")
+        val requiredAssets = listOf(
+            defaultEntryFile,
+            "android-bridge.js",
+            "index.html",
+            "styles.css",
+            "project-logo.png",
+            "certs/localhost.pem",
+            "elfldr.elf",
+            "payloads/pldmgr_v0.6.6.elf",
+            "src/main.js",
+            "src/core.js",
+            "src/userland.js",
+            "src/firmware/supported.js",
+            "src/firmware/impl.js"
+        )
         val missing = mutableListOf<String>()
         if (!libNodeSoFile.exists()) missing += libNodeSoFile.path
         if (!nodeHeaderFile.exists()) missing += nodeHeaderFile.path
-        if (!packagedEntryFile.exists()) missing += packagedEntryFile.path
+        requiredAssets.forEach { rel ->
+            val f = file("${assetsRoot.path}/$rel")
+            if (!f.exists() || f.length() <= 0L) missing += f.path
+        }
         if (missing.isNotEmpty()) {
             throw GradleException(
                 "Standalone release APK aborted — missing required packaged files:\n" +

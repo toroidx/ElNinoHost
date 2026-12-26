@@ -23,15 +23,51 @@ CERT_PATH="${ASSETS_DIR}/certs/localhost.pem"
 ELFLDR_PATH="${ASSETS_DIR}/elfldr.elf"
 BRIDGE_PATH="${ASSETS_DIR}/android-bridge.js"
 
+REQUIRED_ASSETS=(
+  "${ENTRY_FILE}"
+  "android-bridge.js"
+  "index.html"
+  "styles.css"
+  "project-logo.png"
+  "certs/localhost.pem"
+  "elfldr.elf"
+  "payloads/pldmgr_v0.6.6.elf"
+  "src/main.js"
+  "src/core.js"
+  "src/userland.js"
+  "src/firmware/supported.js"
+  "src/firmware/impl.js"
+)
+
 fail=0
 err() { echo "ERROR: $*" >&2; fail=1; }
 
 [ -f "$LIBNODE_SO" ]  || err "Missing $LIBNODE_SO"
 [ -f "$NODE_HEADER" ] || err "Missing $NODE_HEADER"
-[ -f "$ENTRY_PATH" ]  || err "Missing original ElNino entry file: $ENTRY_PATH"
-[ -f "$CERT_PATH" ]   || err "Missing original TLS cert: $CERT_PATH"
-[ -f "$ELFLDR_PATH" ] || err "Missing original elfldr.elf: $ELFLDR_PATH"
-[ -f "$BRIDGE_PATH" ] || err "Missing bridge script: $BRIDGE_PATH"
+for rel in "${REQUIRED_ASSETS[@]}"; do
+  if [ ! -s "${ASSETS_DIR}/${rel}" ]; then
+    err "Missing or empty required offline asset: ${ASSETS_DIR}/${rel}"
+  fi
+done
+
+if [ -f "$CERT_PATH" ]; then
+  if ! grep -q "BEGIN CERTIFICATE" "$CERT_PATH" || ! grep -qE "BEGIN ([A-Z ]+)?PRIVATE KEY" "$CERT_PATH"; then
+    err "$CERT_PATH must contain both CERTIFICATE and PRIVATE KEY PEM blocks for tools/host.js."
+  else
+    echo "OK: certs/localhost.pem contains both certificate and private key."
+  fi
+fi
+
+# Audit for external runtime URLs remaining in packaged web/runtime files.
+if [ -d "$ASSETS_DIR" ]; then
+  EXT_URLS="$(grep -rnIE 'https?://(breadjs\.github\.io|raw\.githubusercontent\.com|fonts\.googleapis\.com|cdn\.)' "$ASSETS_DIR" --exclude='*.elf' --exclude='*.png' --exclude='*.jpg' --exclude='*.pem' --exclude='README.md' --exclude='LICENSE' || true)"
+  if [ -n "$EXT_URLS" ]; then
+    echo "WARNING: External URLs remain in packaged assets (review for offline operation):" >&2
+    printf '%s\n' "$EXT_URLS" >&2
+  else
+    echo "OK: No known external CDN/GitHub runtime URLs found in packaged web assets."
+  fi
+fi
 
 if [ -f "$LIBNODE_SO" ]; then
   if command -v llvm-readelf >/dev/null 2>&1; then
@@ -84,10 +120,9 @@ if [ -n "$APK_PATH" ]; then
     check_apk "lib/arm64-v8a/libnode.so"
     check_apk "lib/arm64-v8a/libelnino-node-bridge.so"
     check_apk "lib/arm64-v8a/libc++_shared.so"
-    check_apk "assets/elnino-host/${ENTRY_FILE}"
-    check_apk "assets/elnino-host/certs/localhost.pem"
-    check_apk "assets/elnino-host/elfldr.elf"
-    check_apk "assets/elnino-host/android-bridge.js"
+    for rel in "${REQUIRED_ASSETS[@]}"; do
+      check_apk "assets/elnino-host/${rel}"
+    done
 
     if printf '%s\n' "$LISTING" | grep -qE '^lib/(armeabi-v7a|x86|x86_64)/'; then
       err "APK contains non-ARM64 native libraries."

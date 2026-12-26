@@ -80,10 +80,14 @@ class ElNinoForegroundService : Service() {
         val bundle = extractor.ensureExtracted(cfg.entryFile, cfg.hostMode)
         ServiceStateHolder.updateBundle(bundle)
 
-        // Never silently run self-test when user selected Original ElNino mode.
+        // Never silently run self-test or start with incomplete offline assets in Original ElNino mode.
         val isStartAction = action == ACTION_START_HTTP || action == ACTION_START_HTTPS || action == ACTION_START_DNS || action == ACTION_START_ALL
-        if (isStartAction && cfg.hostMode == HostMode.ELNINO && !bundle.entryFileFound) {
-            val err = bundle.entryValidationError ?: "Original ElNino entry file missing."
+        if (isStartAction && cfg.hostMode == HostMode.ELNINO && (!bundle.entryFileFound || bundle.missingRequiredFiles.isNotEmpty())) {
+            val err = if (!bundle.entryFileFound) {
+                bundle.entryValidationError ?: "Original ElNino entry file missing."
+            } else {
+                "Missing required offline ElNino files: ${bundle.missingRequiredFiles.joinToString(", ")}"
+            }
             LogStore.error("Service", err)
             ServiceStateHolder.updateRuntime { cur ->
                 cur.copy(
@@ -101,10 +105,14 @@ class ElNinoForegroundService : Service() {
         }
 
         val currentIp = hotspotMonitor?.snapshot?.value?.primaryIp
+        val bundledPem = java.io.File(bundle.extractedDirPath, "certs/localhost.pem")
         val certGen = TlsCertGenerator(applicationContext)
-        if (!certGen.status().exists || (cfg.autoRegenerateCertOnIpChange && certGen.needsRegenerationForIp(currentIp))) {
+        val hasBundledPem = bundledPem.exists() && bundledPem.length() > 0L
+        if (!hasBundledPem && (!certGen.status().exists || (cfg.autoRegenerateCertOnIpChange && certGen.needsRegenerationForIp(currentIp)))) {
             certGen.generate(currentIp)
-            LogStore.info("TLS", "Generated self-signed ECDSA P-256 cert (SAN IP=${currentIp ?: "none"})")
+            LogStore.info("TLS", "Bundled certs/localhost.pem missing; generated fallback cert (SAN IP=${currentIp ?: "none"})")
+        } else if (hasBundledPem && !currentIp.isNullOrBlank() && currentIp != "192.168.137.1") {
+            LogStore.warn("TLS", "Using bundled certs/localhost.pem (SAN IP is 192.168.137.1, *.playstation.net; does not include $currentIp).")
         }
 
         val advertiseIp = currentIp?.takeIf { it.isNotBlank() && it != "127.0.0.1" }

@@ -58,23 +58,19 @@
          chain, then runs fontranges_main(). All on-screen output goes through #console. -->
     <script>
       (function () {
-        // Primary: the src/main.js next to this page. On some hosts (e.g. the
-        // manuals.playstation.net redirect) that relative load intermittently
-        // fails, so fall back to the canonical GitHub Pages copy.
-        const FALLBACK = 'https://breadjs.github.io/elnino/src/main.js';
+        // Strictly offline bootstrap: never fall back to external internet hosts.
         const cacheBust = '?v=' + Date.now();
-
-        function load(src, onerror) {
-          const script = document.createElement('script');
-          script.src = src + cacheBust;
-          script.async = false;
-          if (onerror) script.onerror = onerror;
-          document.body.appendChild(script);
-        }
-
-        load('src/main.js', function () {
-          load(FALLBACK);
-        });
+        const script = document.createElement('script');
+        script.src = 'src/main.js' + cacheBust;
+        script.async = false;
+        script.onerror = function () {
+          const consoleEl = document.getElementById('console');
+          const statusEl = document.getElementById('status-text');
+          const msg = '[offline] Failed to load local src/main.js from packaged host.';
+          if (consoleEl) consoleEl.textContent += msg + '\n';
+          if (statusEl) statusEl.textContent = 'Missing local script';
+        };
+        document.body.appendChild(script);
       })();
     </script>
   </body>

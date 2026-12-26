@@ -249,7 +249,38 @@ async function startElNinoHost(cmd) {
   const advertiseIp = (cmd.advertiseIp && cmd.advertiseIp.trim()) ? cmd.advertiseIp.trim() : '192.168.43.1';
   const httpsPort = Number(cmd.httpsPort || 8443);
   const dnsPort = Number(cmd.dnsPort || 8053);
-  const upstreamDns = (cmd.upstreamDns && cmd.upstreamDns.trim()) ? cmd.upstreamDns.trim() : '192.168.2.1';
+  // Default to loopback so unknown DNS queries fail fast offline instead of stalling 3s on a hardcoded router IP.
+  const upstreamDns = (cmd.upstreamDns && cmd.upstreamDns.trim()) ? cmd.upstreamDns.trim() : '127.0.0.1';
+
+  const requiredFiles = [
+    'index.html',
+    'styles.css',
+    'project-logo.png',
+    'certs/localhost.pem',
+    'elfldr.elf',
+    'payloads/pldmgr_v0.6.6.elf',
+    'src/main.js',
+    'src/core.js',
+    'src/userland.js',
+    'src/firmware/supported.js',
+    'src/firmware/impl.js',
+  ];
+  const missingFiles = requiredFiles.filter((rel) => {
+    const p = path.join(dataDir, rel);
+    try {
+      const st = fs.statSync(p);
+      return !st.isFile() || st.size <= 0;
+    } catch (_) {
+      return true;
+    }
+  });
+  if (missingFiles.length > 0) {
+    const err = `Offline ElNino bundle incomplete; missing: ${missingFiles.join(', ')}`;
+    log('error', 'Bridge', err);
+    setServiceState('https', 'ERROR', { error: err });
+    setServiceState('dns', 'ERROR', { error: err });
+    return;
+  }
 
   // Prefer the original bundled combined PEM (certs/localhost.pem) verbatim.
   const originalPem = path.join(dataDir, 'certs', 'localhost.pem');
@@ -259,6 +290,16 @@ async function startElNinoHost(cmd) {
 
   if (!fs.existsSync(certPath)) {
     const err = `TLS certificate missing: ${certPath}`;
+    log('error', 'Bridge', err);
+    setServiceState('https', 'ERROR', { error: err });
+    setServiceState('dns', 'ERROR', { error: err });
+    return;
+  }
+
+  // tools/host.js passes certPath for both `cert` and `key`; verify both PEM blocks exist.
+  const pemContent = fs.readFileSync(certPath, 'utf8');
+  if (!/-----BEGIN CERTIFICATE-----/.test(pemContent) || !/-----BEGIN (?:[A-Z ]+)?PRIVATE KEY-----/.test(pemContent)) {
+    const err = `TLS PEM at ${certPath} must contain both CERTIFICATE and PRIVATE KEY blocks for tools/host.js.`;
     log('error', 'Bridge', err);
     setServiceState('https', 'ERROR', { error: err });
     setServiceState('dns', 'ERROR', { error: err });

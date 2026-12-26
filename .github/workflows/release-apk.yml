@@ -53,7 +53,9 @@ jobs:
           OVERLAY_FILES=(
             "app/build.gradle.kts"
             "app/src/main/assets/elnino-host/android-bridge.js"
+            "app/src/main/assets/elnino-host/index.html"
             "app/src/main/java/com/elnino/host/MainActivity.kt"
+            "app/src/main/java/com/elnino/host/core/AssetExtractor.kt"
             "app/src/main/java/com/elnino/host/ui/screens/DashboardScreen.kt"
             "app/src/main/java/com/elnino/host/ui/screens/SettingsScreen.kt"
             "app/src/main/java/com/elnino/host/model/HostModels.kt"

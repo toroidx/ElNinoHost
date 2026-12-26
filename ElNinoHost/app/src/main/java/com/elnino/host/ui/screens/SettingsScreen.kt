@@ -120,12 +120,14 @@ fun SettingsScreen(
 
                 if (bundle != null) {
                     Text(
-                        text = if (bundle.entryFileFound) {
-                            "Found: elnino-host/${bundle.entryFileName}"
-                        } else {
+                        text = if (bundle.offlineAssetsVerified) {
+                            "Offline assets verified (${bundle.fileCount} files): elnino-host/${bundle.entryFileName}"
+                        } else if (!bundle.entryFileFound) {
                             bundle.entryValidationError ?: "Entry file not found."
+                        } else {
+                            "Missing offline files: ${bundle.missingRequiredFiles.joinToString(", ")}"
                         },
-                        color = if (bundle.entryFileFound) StateOk else StateErr,
+                        color = if (bundle.offlineAssetsVerified) StateOk else StateErr,
                         fontSize = 12.sp,
                         fontFamily = FontFamily.Monospace
                     )
@@ -184,7 +186,7 @@ fun SettingsScreen(
         }
 
         Text(
-            text = "Stock unrooted Android blocks privileged ports below 1024 (including 53 and 443) and routes hotspot DNS through Android's built-in dnsmasq.",
+            text = "Stock unrooted Android blocks privileged ports below 1024 (including 53, 80, and 443) and routes hotspot DNS through Android's built-in dnsmasq. DNS on port 8053 is NOT sufficient for direct PS5 compatibility because PS5 only queries port 53; an offline router forwarding :53 → :8053 and :443 → :8443 is required without root.",
             color = InkMuted,
             fontSize = 12.sp,
             lineHeight = 18.sp
@@ -198,7 +200,7 @@ fun SettingsScreen(
                     dnsPort = dnsPort.toIntOrNull()?.coerceIn(1, 65535) ?: config.dnsPort,
                     httpPort = httpPort.toIntOrNull()?.coerceIn(1, 65535) ?: config.httpPort,
                     bindHost = bindHost.trim().ifEmpty { "0.0.0.0" },
-                    upstreamDns = upstreamDns.trim().ifEmpty { "192.168.2.1" }
+                    upstreamDns = upstreamDns.trim().ifEmpty { "127.0.0.1" }
                 )
                 onSave(updated)
                 onBack()
