@@ -33,7 +33,7 @@ export default function SetupAndPreviewView({
   };
 
   const digCmd = `dig -p ${dnsPort} @${ip} manuals.playstation.net`;
-  const curlCmd = `curl -k -i https://${ip}:${httpsPort}/`;
+  const curlCmd = `curl -k -i https://${ip}:${httpsPort}/health && curl -i http://${ip}:${httpPort}/health`;
 
   const steps = [
     {
@@ -186,76 +186,63 @@ export default function SetupAndPreviewView({
               <>
                 <div>
                   <div className="text-[18px] font-semibold text-[#E8ECF2]">ElNino Host</div>
-                  <div className="text-[11px] text-[#939CAD]">OnePlus 13R · Unrooted local host</div>
+                  <div className="text-[11px] text-[#939CAD]">OnePlus 13R · Android 17 · ARM64</div>
                 </div>
                 <div className="bg-[#11141A] border border-white/[0.08] rounded-xl p-3 space-y-1">
-                  <div className="text-[10.5px] text-[#939CAD]">Hotspot Gateway IP</div>
+                  <div className="text-[10.5px] text-amber-400 font-medium">Hotspot: Unknown (ref preview)</div>
                   <div className="text-[18px] font-mono font-medium text-[#E8ECF2]">{ip}</div>
-                  <div className="text-[10px] text-[#939CAD]">ap0 · PS5 Connectivity: Not Verified</div>
+                  <div className="text-[10px] text-[#939CAD]">ap0 · CIDR /24 · MTU 1500</div>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
-                  <div className="bg-blue-600 text-white text-center py-2 rounded-lg font-medium">Start All</div>
-                  <div className="border border-white/[0.1] text-[#E8ECF2] text-center py-2 rounded-lg font-medium">Stop All</div>
+                  <div className="bg-blue-600 text-white text-center py-1.5 rounded-lg font-medium">Start All</div>
+                  <div className="border border-white/[0.1] text-[#E8ECF2] text-center py-1.5 rounded-lg font-medium">Stop All</div>
                 </div>
-                <div className="bg-[#11141A] border border-white/[0.08] rounded-xl p-3 space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-[#E8ECF2]">HTTPS Server</span>
-                    <span className="text-[#939CAD] font-medium">Stopped</span>
-                  </div>
-                  <div className="font-mono text-[11px] text-[#939CAD]">0.0.0.0:{httpsPort}</div>
-                  <div className="text-[10.5px] text-[#646E80]">
-                    {httpsPort < 1024 ? 'Privileged port (<1024) returns EACCES' : 'Unprivileged port — valid without root'}
-                  </div>
+                <div className="bg-[#11141A] border border-white/[0.08] rounded-xl p-2.5 space-y-1 text-[11px]">
+                  <div className="flex justify-between"><span className="text-[#939CAD]">Node.js (arm64-v8a)</span><span className="font-mono text-amber-400">libnode.so needed</span></div>
+                  <div className="flex justify-between"><span className="text-[#939CAD]">HTTP :{httpPort}</span><span className="font-mono text-[#939CAD]">Stopped</span></div>
+                  <div className="flex justify-between"><span className="text-[#939CAD]">HTTPS :{httpsPort}</span><span className="font-mono text-[#939CAD]">Stopped</span></div>
+                  <div className="flex justify-between"><span className="text-[#939CAD]">DNS UDP :{dnsPort}</span><span className="font-mono text-[#939CAD]">Stopped</span></div>
                 </div>
-                <div className="bg-[#11141A] border border-white/[0.08] rounded-xl p-3 space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-[#E8ECF2]">DNS Server</span>
-                    <span className="text-[#939CAD] font-medium">Stopped</span>
-                  </div>
-                  <div className="font-mono text-[11px] text-[#939CAD]">0.0.0.0:{dnsPort} (UDP)</div>
-                  <div className="text-[10.5px] text-[#646E80]">
-                    {dnsPort < 1024 ? 'Port 53 blocked + dnsmasq conflict' : 'PS5 cannot target custom DNS port directly'}
-                  </div>
+                <div className="bg-[#11141A] border border-white/[0.08] rounded-xl p-2.5 space-y-1 text-[11px]">
+                  <div className="font-semibold text-[#E8ECF2]">3-Tier Reachability</div>
+                  <div className="flex justify-between"><span className="text-[#939CAD]">T1 Loopback</span><span className="font-mono text-[#939CAD]">Untested</span></div>
+                  <div className="flex justify-between"><span className="text-[#939CAD]">T2 Interface IP</span><span className="font-mono text-[#939CAD]">Untested</span></div>
+                  <div className="flex justify-between"><span className="text-[#939CAD]">T3 External Client</span><span className="font-mono text-amber-400">Awaiting client</span></div>
                 </div>
-                <div className="bg-[#11141A] border border-white/[0.08] rounded-xl p-3 space-y-1">
-                  <div className="font-semibold text-[#E8ECF2]">Embedded Runtime</div>
-                  <div className="flex justify-between text-[11px]">
-                    <span className="text-[#939CAD]">libnode.so</span>
-                    <span className="font-mono text-amber-400">Required at build</span>
-                  </div>
-                  <div className="flex justify-between text-[11px]">
-                    <span className="text-[#939CAD]">ElNino files</span>
-                    <span className="font-mono text-[#939CAD]">Drop-in ready</span>
-                  </div>
+                <div className="bg-[#11141A] border border-white/[0.08] rounded-xl p-2.5 space-y-1 text-[10.5px] font-mono text-[#939CAD]">
+                  <div className="font-sans font-semibold text-[11px] text-[#E8ECF2]">Recent Logs</div>
+                  <div>[Hotspot] Monitoring WIFI_AP_STATE_CHANGED</div>
+                  <div>[DNS-Diag] Port 53 blocked (EACCES)</div>
                 </div>
               </>
             )}
 
             {screen === 'probe' && (
               <>
-                <div className="text-[17px] font-semibold text-[#E8ECF2]">Network Diagnostics</div>
-                <div className="bg-[#11141A] border border-white/[0.08] rounded-xl p-3 space-y-2.5">
-                  <div className="font-semibold text-[#E8ECF2]">Expected Probe Results (Stock OS)</div>
+                <div className="text-[17px] font-semibold text-[#E8ECF2]">Diagnostics</div>
+                <div className="bg-[#11141A] border border-white/[0.08] rounded-xl p-3 space-y-2">
+                  <div className="font-semibold text-[#E8ECF2]">Expected Socket Probes (Stock)</div>
                   {[
-                    ['TCP :443', 'EACCES', 'text-red-400'],
-                    ['TCP :80', 'EACCES', 'text-red-400'],
-                    ['UDP :53', 'EACCES', 'text-red-400'],
-                    [`TCP :${httpsPort}`, httpsPort < 1024 ? 'EACCES' : 'BINDABLE', httpsPort < 1024 ? 'text-red-400' : 'text-emerald-400'],
+                    ['TCP :80 / :443', 'EACCES', 'text-red-400'],
+                    ['TCP/UDP :53', 'EACCES', 'text-red-400'],
                     [`TCP :${httpPort}`, httpPort < 1024 ? 'EACCES' : 'BINDABLE', httpPort < 1024 ? 'text-red-400' : 'text-emerald-400'],
+                    [`TCP :${httpsPort}`, httpsPort < 1024 ? 'EACCES' : 'BINDABLE', httpsPort < 1024 ? 'text-red-400' : 'text-emerald-400'],
                     [`UDP :${dnsPort}`, dnsPort < 1024 ? 'EACCES' : 'BINDABLE', dnsPort < 1024 ? 'text-red-400' : 'text-emerald-400'],
                   ].map(([p, st, color]) => (
-                    <div key={p} className="flex items-center justify-between font-mono text-[11px] border-t border-white/[0.05] pt-2">
+                    <div key={p} className="flex items-center justify-between font-mono text-[10.5px] border-t border-white/[0.05] pt-1.5">
                       <span className="text-[#E8ECF2]">{p}</span>
                       <span className={color}>{st}</span>
                     </div>
                   ))}
                 </div>
-                <div className="bg-[#11141A] border border-white/[0.08] rounded-xl p-3 space-y-1">
-                  <div className="font-semibold text-[#E8ECF2]">TLS Certificate (Offline)</div>
-                  <div className="font-mono text-[10.5px] text-[#939CAD] break-all">
-                    SAN: DNS:manuals.playstation.net, IP:{ip}
-                  </div>
-                  <div className="text-[10.5px] text-[#646E80]">ECDSA P-256 via BouncyCastle</div>
+                <div className="bg-[#11141A] border border-white/[0.08] rounded-xl p-3 space-y-1 text-[10.5px]">
+                  <div className="font-semibold text-[#E8ECF2]">RFC 1035 DNS Probes</div>
+                  <div className="font-mono text-[#939CAD]">{ip}:53 (system dnsmasq)</div>
+                  <div className="font-mono text-[#939CAD]">127.0.0.1:{dnsPort} (app socket)</div>
+                </div>
+                <div className="bg-[#11141A] border border-white/[0.08] rounded-xl p-3 space-y-1 text-[10.5px]">
+                  <div className="font-semibold text-[#E8ECF2]">Observed Inbound Clients</div>
+                  <div className="text-amber-400">No external client observed yet.</div>
                 </div>
               </>
             )}

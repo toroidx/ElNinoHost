@@ -148,8 +148,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
+    kotlin {
+        compilerOptions {
+            jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+        }
     }
 
     buildFeatures {
@@ -166,7 +168,8 @@ android {
 
     packaging {
         jniLibs {
-            // Set false when libnode.so is 16 KB page-aligned for direct mmap loading on Android 15+.
+            // Set false once libnode.so is confirmed 16 KB page-aligned (LOAD align >= 0x4000).
+            // Keeping true ensures safe extraction on both 4 KB and 16 KB Android 15-17 devices during bring-up.
             useLegacyPackaging = true
             pickFirsts += listOf("lib/arm64-v8a/libc++_shared.so")
         }
@@ -201,7 +204,7 @@ dependencies {
     path: 'app/proguard-rules.pro',
     category: 'Gradle & Native',
     language: 'properties',
-    description: 'Keep rules for JNI native Node bridge and BouncyCastle ASN.1 providers.',
+    description: 'Keep rules for JNI native Node bridge, diagnostic models, and BouncyCastle ASN.1 providers.',
     content: `-keepclasseswithmembernames class com.elnino.host.runtime.NodeRuntimeBridge {
     native <methods>;
 }
@@ -213,7 +216,7 @@ dependencies {
     path: 'app/src/main/cpp/CMakeLists.txt',
     category: 'Gradle & Native',
     language: 'cpp',
-    description: 'CMake script that builds libelnino-node-bridge.so and links prebuilt arm64-v8a libnode.so when present.',
+    description: 'CMake script enforcing ARM64 16 KB page alignment and linking prebuilt libnode.so when supplied.',
     content: `cmake_minimum_required(VERSION 3.22.1)
 project("elnino_node_bridge")
 
@@ -226,8 +229,11 @@ set(NODE_INCLUDE_DIR "\${CMAKE_SOURCE_DIR}/include/node")
 
 add_library(elnino-node-bridge SHARED native-node-bridge.cpp)
 
+# Ensure bridge library itself satisfies Android 15/16/17 16 KB ELF alignment.
+target_link_options(elnino-node-bridge PRIVATE "-Wl,-z,max-page-size=16384")
+
 if(EXISTS "\${LIBNODE_SO}" AND EXISTS "\${NODE_INCLUDE_DIR}/node.h")
-    message(STATUS "ElNino Host: Linking prebuilt libnode.so from \${LIBNODE_SO}")
+    message(STATUS "ElNino Host: Linking prebuilt libnode.so from \${LIBNODE_SO} (ABI=\${ANDROID_ABI})")
     add_library(libnode SHARED IMPORTED)
     set_target_properties(libnode PROPERTIES IMPORTED_LOCATION "\${LIBNODE_SO}")
 
@@ -235,7 +241,7 @@ if(EXISTS "\${LIBNODE_SO}" AND EXISTS "\${NODE_INCLUDE_DIR}/node.h")
     target_compile_definitions(elnino-node-bridge PRIVATE ELNINO_HAS_LIBNODE=1)
     target_link_libraries(elnino-node-bridge libnode log)
 else()
-    message(WARNING "ElNino Host: Prebuilt libnode.so or include/node/node.h not found yet. Building stub bridge that reports MISSING_LIBNODE at runtime.")
+    message(WARNING "ElNino Host: Missing dependency -> \${LIBNODE_SO} or \${NODE_INCLUDE_DIR}/node.h. Building diagnostic stub (ELNINO_HAS_LIBNODE=0).")
     target_compile_definitions(elnino-node-bridge PRIVATE ELNINO_HAS_LIBNODE=0)
     target_link_libraries(elnino-node-bridge log)
 endif()
@@ -245,13 +251,15 @@ endif()
     path: 'app/src/main/cpp/native-node-bridge.cpp',
     category: 'Gradle & Native',
     language: 'cpp',
-    description: 'JNI wrapper that invokes node::Start(argc, argv) with contiguous argument memory on a dedicated native thread.',
+    description: 'JNI wrapper with native stdout/stderr pipe redirection to Logcat, single-isolate guard, and contiguous argv memory for libuv/Node.js.',
     content: `#include <jni.h>
 #include <string>
 #include <vector>
 #include <cstdlib>
 #include <cstring>
 #include <atomic>
+#include <thread>
+#include <unistd.h>
 #include <android/log.h>
 
 #if ELNINO_HAS_LIBNODE
@@ -263,6 +271,43 @@ endif()
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
 static std::atomic<bool> gNodeStarted(false);
+static std::atomic<bool> gStdioRedirected(false);
+static int gStdoutPipe[2] = {-1, -1};
+static int gStderrPipe[2] = {-1, -1};
+
+static void pipeReaderThread(int readFd, int priority, const char* tag) {
+    char buf[1024];
+    ssize_t count;
+    while ((count = read(readFd, buf, sizeof(buf) - 1)) > 0) {
+        buf[count] = '\\0';
+        // Strip trailing newlines for clean Logcat entries.
+        while (count > 0 && (buf[count - 1] == '\\n' || buf[count - 1] == '\\r')) {
+            buf[--count] = '\\0';
+        }
+        if (count > 0) {
+            __android_log_print(priority, tag, "%s", buf);
+        }
+    }
+    close(readFd);
+}
+
+static void ensureStdioRedirected() {
+    if (gStdioRedirected.exchange(true)) {
+        return;
+    }
+    if (pipe(gStdoutPipe) == 0) {
+        setvbuf(stdout, nullptr, _IOLBF, 0);
+        dup2(gStdoutPipe[1], STDOUT_FILENO);
+        close(gStdoutPipe[1]);
+        std::thread(pipeReaderThread, gStdoutPipe[0], ANDROID_LOG_INFO, "ElNinoNodeOut").detach();
+    }
+    if (pipe(gStderrPipe) == 0) {
+        setvbuf(stderr, nullptr, _IONBF, 0);
+        dup2(gStderrPipe[1], STDERR_FILENO);
+        close(gStderrPipe[1]);
+        std::thread(pipeReaderThread, gStderrPipe[0], ANDROID_LOG_ERROR, "ElNinoNodeErr").detach();
+    }
+}
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_elnino_host_runtime_NodeRuntimeBridge_isEmbeddedNodeCompiled(
@@ -275,6 +320,18 @@ Java_com_elnino_host_runtime_NodeRuntimeBridge_isEmbeddedNodeCompiled(
 #endif
 }
 
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_elnino_host_runtime_NodeRuntimeBridge_getNativeAbiInfo(
+        JNIEnv* env,
+        jobject /*thiz*/) {
+#if defined(__aarch64__)
+    const char* abi = "arm64-v8a";
+#else
+    const char* abi = "unsupported-abi";
+#endif
+    return env->NewStringUTF(abi);
+}
+
 extern "C" JNIEXPORT jint JNICALL
 Java_com_elnino_host_runtime_NodeRuntimeBridge_startNodeWithArguments(
         JNIEnv* env,
@@ -283,14 +340,16 @@ Java_com_elnino_host_runtime_NodeRuntimeBridge_startNodeWithArguments(
 #if !ELNINO_HAS_LIBNODE
     (void)env;
     (void)arguments;
-    LOGE("libnode.so was not bundled at build time. Follow BUILD_INSTRUCTIONS.md to add arm64-v8a/libnode.so.");
+    LOGE("libnode.so was not bundled at build time. Add app/src/main/jniLibs/arm64-v8a/libnode.so and include/node/node.h.");
     return -1001;
 #else
     if (gNodeStarted.exchange(true)) {
-        // Node.js / V8 isolate can only be initialized once per Android process.
+        // Node.js / V8 isolate can only be initialized once per Android process lifetime.
         LOGE("Node.js runtime has already been started in this process.");
         return -1002;
     }
+
+    ensureStdioRedirected();
 
     jsize argument_count = env->GetArrayLength(arguments);
     int c_arguments_size = 0;
@@ -303,7 +362,7 @@ Java_com_elnino_host_runtime_NodeRuntimeBridge_startNodeWithArguments(
         env->DeleteLocalRef(arg);
     }
 
-    // Node.js/libuv requires argv strings to occupy one contiguous buffer.
+    // Node.js/libuv requires argv strings to occupy one contiguous memory buffer.
     char* args_buffer = static_cast<char*>(calloc(c_arguments_size, sizeof(char)));
     if (!args_buffer) {
         gNodeStarted.store(false);

@@ -16,15 +16,20 @@ const BUILD_STEPS: BuildStep[] = [
   },
   {
     num: '02',
-    title: 'Add Embedded Node.js (libnode.so, ARM64, 16 KB Aligned)',
-    body: 'Place your prebuilt nodejs-mobile / libnode.so (Node 20/22 LTS, arm64-v8a) and Node headers into the project. On Android 15–17 devices using 16 KB memory pages, link libnode.so with -Wl,-z,max-page-size=16384. If omitted, CMake still compiles in stub-check mode and reports MISSING_LIBNODE instead of crashing.',
-    code: `ElNinoHost/app/src/main/jniLibs/arm64-v8a/libnode.so
-ElNinoHost/app/src/main/cpp/include/node/node.h`,
+    title: 'Verify Missing External Dependencies (ARM64, 16 KB Aligned)',
+    body: 'Source-only exports cannot include binary Node builds. Add prebuilt arm64-v8a libnode.so (Node 20/22 LTS) and headers, then verify 16 KB ELF LOAD alignment (>= 0x4000) for Android 15–17 devices. If omitted, CMake compiles in stub-check mode and Diagnostics reports Missing libnode.so cleanly.',
+    code: `# Required binary artifacts
+ElNinoHost/app/src/main/jniLibs/arm64-v8a/libnode.so
+ElNinoHost/app/src/main/cpp/include/node/node.h
+
+# Verify 16 KB page alignment
+$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/*/bin/llvm-readelf -l \\
+  app/src/main/jniLibs/arm64-v8a/libnode.so | grep -A1 LOAD`,
   },
   {
     num: '03',
     title: 'Drop In Your Unmodified ElNino Node.js Files',
-    body: 'Either attach them inside the Project Files tab before clicking Download Project ZIP, or copy your existing folder directly into app/src/main/assets/elnino-host/. Keep android-bridge.js and bridge-selftest.js untouched. Optionally add elnino.config.json to map your entry file and environment variable names.',
+    body: 'Attach them in Project Files before downloading the ZIP, or copy directly into app/src/main/assets/elnino-host/. Keep android-bridge.js and bridge-selftest.js untouched. Optionally add elnino.config.json to map your entry file and env vars.',
     code: `{
   "entryFile": "server.js",
   "mode": "passthrough",
@@ -38,20 +43,24 @@ ElNinoHost/app/src/main/cpp/include/node/node.h`,
   },
   {
     num: '04',
-    title: 'Build the Debug APK and Install on OnePlus 13R',
-    body: 'Open the extracted ElNinoHost/ folder in Android Studio, allow Gradle sync to download Compose, DataStore, and BouncyCastle dependencies, then build and install over USB debugging.',
-    code: `./gradlew assembleDebug
+    title: 'Generate Gradle Wrapper, Build & Install on OnePlus 13R',
+    body: 'Open ElNinoHost/ in Android Studio (generates wrapper automatically), or generate it from CLI before running assembleDebug and installing over USB debugging.',
+    code: `gradle wrapper --gradle-version 8.11.1
+./gradlew assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk`,
   },
   {
     num: '05',
     title: 'Configure OnePlus OxygenOS Background Permissions',
-    body: 'After installing on your OnePlus 13R, open App info → Battery usage → Allow background activity so OxygenOS does not suspend the foreground Node.js service when the screen locks.',
+    body: 'Open App info → Battery usage → Allow background activity so OxygenOS does not suspend the foreground Node.js service when the screen locks.',
   },
   {
     num: '06',
-    title: 'Validate Honestly Before PS5 Testing',
-    body: 'Enable Personal Hotspot (offline is fine), check the detected AP IP, run Diagnostics → Probe Ports to confirm 8443/8080/8053 succeed and 53/443 return EACCES, then verify HTTPS and DNS from a second hotspot client before testing a physical PS5.',
+    title: 'Run 3-Tier Verification (Never Assume Reachability)',
+    body: 'Enable Personal Hotspot, start HTTP/HTTPS/DNS, and run Diagnostics → Run All Tests. Tier 1 verifies 127.0.0.1, Tier 2 verifies the AP interface IP, and Tier 3 stays unverified until a second device connected to the hotspot hits /health.',
+    code: `http://<hotspot-ip>:8080/health
+https://<hotspot-ip>:8443/health
+dig -p 8053 @<hotspot-ip> manuals.playstation.net`,
   },
 ];
 

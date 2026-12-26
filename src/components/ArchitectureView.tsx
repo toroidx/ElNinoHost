@@ -516,25 +516,25 @@ export default function ArchitectureView({
               index: '01',
               title: 'Compose UI Layer',
               files: 'Dashboard, Setup, Logs, Diagnostics, Settings',
-              note: 'Material 3 obsidian dark UI driven by a single AndroidViewModel and StateFlow streams.',
+              note: 'Material 3 obsidian dark UI with independent HTTP/HTTPS/DNS controls, hotspot state, and live logs.',
             },
             {
               index: '02',
               title: 'Foreground Host Service',
               files: 'ElNinoForegroundService · ServiceStateHolder',
-              note: 'specialUse FGS with WakeLock & WifiLock so OxygenOS does not kill servers when locked.',
+              note: 'specialUse FGS owning HotspotMonitor, WakeLock/WifiLock, and auto TLS SAN refresh.',
             },
             {
               index: '03',
               title: 'Embedded Node Bridge',
               files: 'JNI C++ · NodeRuntimeBridge · android-bridge.js',
-              note: 'Loads prebuilt arm64 libnode.so and runs unmodified ElNino JS with loopback NDJSON IPC.',
+              note: 'Queues cold-boot IPC commands, redirects native stdout/stderr, and tracks real client IPs.',
             },
             {
               index: '04',
-              title: 'Offline Net & TLS Core',
-              files: 'NetworkInterfaceDetector · PortProbe · TlsCertGenerator',
-              note: 'Scans real AP IPs, probes errno codes, and generates BouncyCastle ECDSA P-256 SAN certs.',
+              title: 'DNS & 3-Tier Diagnostics',
+              files: 'HotspotMonitor · DnsDiagnosticsEngine · ConnectivityTester',
+              note: 'Raw RFC 1035 DNS queries, WIFI_AP_STATE_CHANGED tracking, and strict Tier 1 / 2 / 3 checks.',
             },
           ].map((mod) => (
             <div
@@ -545,6 +545,32 @@ export default function ArchitectureView({
               <h3 className="text-[15px] font-semibold text-[#E8ECF2]">{mod.title}</h3>
               <p className="text-[12px] font-mono text-[#939CAD]">{mod.files}</p>
               <p className="text-[13px] text-[#939CAD] leading-relaxed mt-1">{mod.note}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Real Audit Fixes Applied */}
+      <section className="space-y-4">
+        <div>
+          <h2 className="text-[20px] font-semibold text-[#E8ECF2]">Project Audit Fixes Applied</h2>
+          <p className="text-[13px] text-[#939CAD] mt-0.5">
+            Real issues found across Kotlin, Gradle, AndroidManifest, JNI C++, and Node.js bridge files and fixed in this revision.
+          </p>
+        </div>
+        <div className="bg-[#11141A] border border-white/[0.08] rounded-xl divide-y divide-white/[0.06]">
+          {[
+            ['NodeRuntimeBridge.kt', 'Fixed cold-boot IPC race where start commands were dropped before V8 opened 127.0.0.1:<port> by adding a ConcurrentLinkedQueue flushed on ready.'],
+            ['native-node-bridge.cpp', 'Added native stdout/stderr pipe reader threads forwarding crashes to Logcat plus getNativeAbiInfo() for runtime ABI verification.'],
+            ['CMakeLists.txt', 'Added explicit -Wl,-z,max-page-size=16384 linker flag for Android 15–17 16 KB memory page compatibility.'],
+            ['AndroidManifest.xml', 'Removed deprecated android:extractNativeLibs attribute so AGP 8.9+ packaging.jniLibs.useLegacyPackaging is the single source of truth.'],
+            ['app/build.gradle.kts', 'Replaced deprecated kotlinOptions { jvmTarget } with Kotlin 2.1 compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }.'],
+            ['Service & JS Bridge', 'Separated HTTP, HTTPS, and DNS into independent lifecycles, added /health JSON probe endpoint, and wired real inbound client IP telemetry for Tier 3 proof.'],
+            ['TlsCertGenerator.kt', 'Added needsRegenerationForIp() so certificates automatically refresh SANs whenever the hotspot IPv4 address changes.'],
+          ].map(([file, fix]) => (
+            <div key={file} className="px-5 py-3.5 grid grid-cols-1 md:grid-cols-12 gap-2 text-[13px]">
+              <span className="md:col-span-3 font-mono text-[#E8ECF2]">{file}</span>
+              <span className="md:col-span-9 text-[#939CAD] leading-relaxed">{fix}</span>
             </div>
           ))}
         </div>
