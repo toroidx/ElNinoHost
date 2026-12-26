@@ -36,17 +36,90 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Ensure Android project directory is present
+      - name: Extract combined ZIP into temp directory & assemble build workspace
         run: |
-          if [ -f "${PROJECT_DIR}/app/build.gradle.kts" ]; then
-            echo "Using extracted Android project at ${PROJECT_DIR}/"
-          elif [ -f "${SOURCE_ZIP}" ]; then
-            echo "Extracting ${SOURCE_ZIP}..."
-            unzip -q -o "${SOURCE_ZIP}" -d .
-          else
-            echo "::error::Neither ${PROJECT_DIR}/app/build.gradle.kts nor ${SOURCE_ZIP} was found in the repository."
+          if [ ! -f "${SOURCE_ZIP}" ]; then
+            echo "::error::Required combined archive '${SOURCE_ZIP}' was not found in the repository."
             exit 1
           fi
+
+          EXTRACT_TMP="${RUNNER_TEMP}/elnino-zip-extract"
+          OVERRIDE_TMP="${RUNNER_TEMP}/elnino-repo-overrides"
+          rm -rf "${EXTRACT_TMP}" "${OVERRIDE_TMP}"
+          mkdir -p "${EXTRACT_TMP}" "${OVERRIDE_TMP}"
+
+          # Preserve existing release configuration, upgraded bridge, and simplified START/STOP UI
+          # from the repository without modifying any original ElNino server files.
+          OVERLAY_FILES=(
+            "app/build.gradle.kts"
+            "app/src/main/assets/elnino-host/android-bridge.js"
+            "app/src/main/java/com/elnino/host/MainActivity.kt"
+            "app/src/main/java/com/elnino/host/ui/screens/DashboardScreen.kt"
+            "app/src/main/java/com/elnino/host/ui/screens/SettingsScreen.kt"
+            "app/src/main/java/com/elnino/host/model/HostModels.kt"
+            "app/src/main/java/com/elnino/host/data/HostPreferences.kt"
+            "app/src/main/java/com/elnino/host/runtime/NodeRuntimeBridge.kt"
+            "app/src/main/java/com/elnino/host/service/ElNinoForegroundService.kt"
+            "README.md"
+          )
+          for rel in "${OVERLAY_FILES[@]}"; do
+            if [ -f "${PROJECT_DIR}/${rel}" ]; then
+              mkdir -p "${OVERRIDE_TMP}/$(dirname "${rel}")"
+              cp -a "${PROJECT_DIR}/${rel}" "${OVERRIDE_TMP}/${rel}"
+            fi
+          done
+
+          echo "Always extracting ${SOURCE_ZIP} into temporary directory ${EXTRACT_TMP}..."
+          unzip -q -o "${SOURCE_ZIP}" -d "${EXTRACT_TMP}"
+
+          # Locate the Android project root inside the extracted archive.
+          if [ -f "${EXTRACT_TMP}/${PROJECT_DIR}/app/build.gradle.kts" ]; then
+            EXTRACTED_ROOT="${EXTRACT_TMP}/${PROJECT_DIR}"
+          elif [ -f "${EXTRACT_TMP}/app/build.gradle.kts" ]; then
+            EXTRACTED_ROOT="${EXTRACT_TMP}"
+          else
+            FOUND_GRADLE="$(find "${EXTRACT_TMP}" -maxdepth 3 -path '*/app/build.gradle.kts' -type f | head -n 1 || true)"
+            if [ -z "${FOUND_GRADLE}" ]; then
+              echo "::error::Could not locate app/build.gradle.kts inside extracted ${SOURCE_ZIP}."
+              exit 1
+            fi
+            EXTRACTED_ROOT="$(dirname "$(dirname "${FOUND_GRADLE}")")"
+          fi
+
+          # Populate the complete Android project and original ElNino assets into the build workspace.
+          mkdir -p "${PROJECT_DIR}/app/src/main/assets"
+          rm -rf "${PROJECT_DIR}/app/src/main/assets/elnino-host"
+          cp -a "${EXTRACTED_ROOT}/." "${PROJECT_DIR}/"
+
+          # Re-apply saved release configuration and simplified START/STOP UI files.
+          for rel in "${OVERLAY_FILES[@]}"; do
+            if [ -f "${OVERRIDE_TMP}/${rel}" ]; then
+              mkdir -p "${PROJECT_DIR}/$(dirname "${rel}")"
+              cp -a "${OVERRIDE_TMP}/${rel}" "${PROJECT_DIR}/${rel}"
+            fi
+          done
+
+          # Confirm original ElNino files are present in the build workspace before libnode download & verification.
+          ASSETS_DIR="${PROJECT_DIR}/app/src/main/assets/elnino-host"
+          for req in \
+            "${ASSETS_DIR}/${ELNINO_ENTRY_FILE}" \
+            "${ASSETS_DIR}/certs/localhost.pem" \
+            "${ASSETS_DIR}/elfldr.elf" \
+            "${ASSETS_DIR}/android-bridge.js"; do
+            if [ ! -f "${req}" ]; then
+              echo "::error::Missing required file in build workspace after ZIP extraction: ${req}"
+              exit 1
+            fi
+          done
+          for req_dir in "${ASSETS_DIR}/payloads" "${ASSETS_DIR}/src"; do
+            if [ ! -d "${req_dir}" ]; then
+              echo "::error::Missing required original ElNino directory in build workspace after ZIP extraction: ${req_dir}"
+              exit 1
+            fi
+          done
+
+          echo "Verified complete project & original ElNino source files in ${ASSETS_DIR}/"
+          rm -rf "${EXTRACT_TMP}" "${OVERRIDE_TMP}"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
