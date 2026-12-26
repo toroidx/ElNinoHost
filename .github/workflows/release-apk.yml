@@ -197,27 +197,43 @@ jobs:
           fi
           chmod +x ./gradlew
 
-      - name: Decode Android signing keystore from GitHub Secrets
+      - name: Prepare Android signing keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
-            echo "::error::Missing signing secrets. Add ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD in repository Secrets."
-            exit 1
-          fi
           KEYSTORE_FILE="$RUNNER_TEMP/elnino-release.jks"
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
-          echo "ELNINO_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            echo "Using persistent release signing keystore from GitHub Secrets."
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+            echo "ELNINO_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "ELNINO_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "ELNINO_KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "ELNINO_KEY_PASSWORD=$ANDROID_KEY_PASSWORD" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Signing secrets are not set — generating a one-time ephemeral signing keystore for this build. To upgrade future releases in-place without uninstalling, configure ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD in repository Secrets."
+            EPHEMERAL_PW="$(openssl rand -hex 24)"
+            echo "::add-mask::$EPHEMERAL_PW"
+            keytool -genkeypair -noprompt \
+              -keystore "$KEYSTORE_FILE" \
+              -storepass "$EPHEMERAL_PW" \
+              -keypass "$EPHEMERAL_PW" \
+              -alias "elnino-ephemeral" \
+              -keyalg RSA \
+              -keysize 4096 \
+              -validity 3650 \
+              -dname "CN=ElNino Host Local Build, O=ElNino, C=US"
+            echo "ELNINO_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "ELNINO_KEYSTORE_PASSWORD=$EPHEMERAL_PW" >> "$GITHUB_ENV"
+            echo "ELNINO_KEY_ALIAS=elnino-ephemeral" >> "$GITHUB_ENV"
+            echo "ELNINO_KEY_PASSWORD=$EPHEMERAL_PW" >> "$GITHUB_ENV"
+          fi
 
       - name: Build signed standalone ARM64 release APK
         working-directory: ${{ env.PROJECT_DIR }}
         env:
-          ELNINO_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ELNINO_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ELNINO_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           ELNINO_DEFAULT_ENTRY_FILE: ${{ env.ELNINO_ENTRY_FILE }}
         run: |
           ./gradlew clean assembleRelease \
