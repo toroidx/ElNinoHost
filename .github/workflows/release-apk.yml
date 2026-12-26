@@ -54,10 +54,13 @@ jobs:
             "app/build.gradle.kts"
             "app/src/main/assets/elnino-host/android-bridge.js"
             "app/src/main/assets/elnino-host/index.html"
+            "app/src/main/assets/elnino-host/src/main.js"
             "app/src/main/java/com/elnino/host/MainActivity.kt"
             "app/src/main/java/com/elnino/host/core/AssetExtractor.kt"
+            "app/src/main/java/com/elnino/host/core/ConnectivityTester.kt"
             "app/src/main/java/com/elnino/host/ui/screens/DashboardScreen.kt"
             "app/src/main/java/com/elnino/host/ui/screens/SettingsScreen.kt"
+            "app/src/main/java/com/elnino/host/ui/screens/SetupGuideScreen.kt"
             "app/src/main/java/com/elnino/host/model/HostModels.kt"
             "app/src/main/java/com/elnino/host/data/HostPreferences.kt"
             "app/src/main/java/com/elnino/host/runtime/NodeRuntimeBridge.kt"
@@ -176,6 +179,10 @@ jobs:
           STRICT_16KB_ALIGN: ${{ github.event.inputs.strict_16kb_align || vars.STRICT_16KB_ALIGN || 'false' }}
         run: |
           ./scripts/verify-release-inputs.sh --project-dir "${PROJECT_DIR}" --entry "${ELNINO_ENTRY_FILE}"
+
+      - name: Run automated offline proxy, TLS & payload tests
+        run: |
+          node scripts/test-proxy-offline.cjs --project-dir "${PROJECT_DIR}"
 
       - name: Reject stub build configuration
         run: |

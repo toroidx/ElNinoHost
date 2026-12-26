@@ -22,18 +22,18 @@ object ConnectivityTester {
         val results = mutableListOf<ConnectivityCheckResult>()
 
         // Tier 1: Local Loopback
-        results.add(probeHttp("Tier 1 · Loopback", "http://127.0.0.1:${config.httpPort}/health"))
-        results.add(probeHttps("Tier 1 · Loopback", "https://127.0.0.1:${config.httpsPort}/health"))
+        results.add(probeHttpConnectProxy("Tier 1 · Loopback", "127.0.0.1", config.httpPort))
+        results.add(probeHttps("Tier 1 · Loopback", "https://127.0.0.1:${config.httpsPort}/"))
 
         // Tier 2: Phone Hotspot / LAN Interface IP
         if (!interfaceIp.isNullOrBlank() && interfaceIp != "127.0.0.1") {
-            results.add(probeHttp("Tier 2 · Interface IP", "http://$interfaceIp:${config.httpPort}/health"))
-            results.add(probeHttps("Tier 2 · Interface IP", "https://$interfaceIp:${config.httpsPort}/health"))
+            results.add(probeHttpConnectProxy("Tier 2 · Interface IP", interfaceIp, config.httpPort))
+            results.add(probeHttps("Tier 2 · Interface IP", "https://$interfaceIp:${config.httpsPort}/"))
         } else {
             results.add(
                 ConnectivityCheckResult(
                     tierLabel = "Tier 2 · Interface IP",
-                    protocol = "HTTP/HTTPS",
+                    protocol = "HTTP-PROXY/HTTPS",
                     url = "No active hotspot/LAN IP",
                     reachable = false,
                     httpCode = null,
@@ -48,36 +48,36 @@ object ConnectivityTester {
         return results
     }
 
-    private fun probeHttp(tier: String, urlStr: String): ConnectivityCheckResult {
+    private fun probeHttpConnectProxy(tier: String, host: String, port: Int): ConnectivityCheckResult {
+        val urlStr = "http://$host:$port (CONNECT manuals.playstation.net:443)"
         val startNs = System.nanoTime()
         return try {
-            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 2000
-                readTimeout = 2000
-                requestMethod = "GET"
-                instanceFollowRedirects = false
+            java.net.Socket().use { socket ->
+                socket.connect(java.net.InetSocketAddress(host, port), 2000)
+                socket.soTimeout = 2500
+                val req = "CONNECT manuals.playstation.net:443 HTTP/1.1\r\nHost: manuals.playstation.net:443\r\n\r\n"
+                socket.getOutputStream().write(req.toByteArray(Charsets.US_ASCII))
+                socket.getOutputStream().flush()
+                val statusLine = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.US_ASCII)).readLine().orEmpty()
+                val latency = (System.nanoTime() - startNs) / 1_000_000L
+                val code = Regex("HTTP/\\d\\.\\d\\s+(\\d{3})").find(statusLine)?.groupValues?.get(1)?.toIntOrNull()
+                val ok = code == 200
+                ConnectivityCheckResult(
+                    tierLabel = tier,
+                    protocol = "HTTP-PROXY",
+                    url = urlStr,
+                    reachable = ok,
+                    httpCode = code,
+                    responseMode = "http-connect-proxy",
+                    isSelfTest = false,
+                    tlsInfo = null,
+                    latencyMs = latency,
+                    detail = if (ok) "CONNECT 200 tunnel established in ${latency}ms" else "Unexpected proxy response: ${statusLine.ifBlank { "empty" }}"
+                )
             }
-            val code = conn.responseCode
-            val body = readBodySafe(conn)
-            val latency = (System.nanoTime() - startNs) / 1_000_000L
-            conn.disconnect()
-            val mode = extractMode(body)
-            val isSelf = mode == "bridge-selftest"
-            ConnectivityCheckResult(
-                tierLabel = tier,
-                protocol = "HTTP",
-                url = urlStr,
-                reachable = code in 100..599,
-                httpCode = code,
-                responseMode = mode,
-                isSelfTest = isSelf,
-                tlsInfo = null,
-                latencyMs = latency,
-                detail = buildDetail("HTTP", code, latency, isSelf)
-            )
         } catch (e: Exception) {
             val latency = (System.nanoTime() - startNs) / 1_000_000L
-            ConnectivityCheckResult(tier, "HTTP", urlStr, false, null, null, false, null, latency, "${e.javaClass.simpleName}: ${e.message}")
+            ConnectivityCheckResult(tier, "HTTP-PROXY", urlStr, false, null, null, false, null, latency, "${e.javaClass.simpleName}: ${e.message}")
         }
     }
 

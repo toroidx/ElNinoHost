@@ -317,9 +317,9 @@ fun DashboardScreen(
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                ServiceIndicator(label = "HTTP", port = config.httpPort, status = runtime.httpStatus)
-                ServiceIndicator(label = "HTTPS", port = config.httpsPort, status = runtime.httpsStatus)
-                ServiceIndicator(label = "DNS", port = config.dnsPort, status = runtime.dnsStatus)
+                ServiceIndicator(label = "HTTP", port = config.httpPort, status = runtime.httpStatus, bound = runtime.httpBoundAddress)
+                ServiceIndicator(label = "HTTPS", port = config.httpsPort, status = runtime.httpsStatus, bound = runtime.httpsBoundAddress)
+                ServiceIndicator(label = "DNS", port = config.dnsPort, status = runtime.dnsStatus, bound = runtime.dnsBoundAddress)
             }
         }
     }
@@ -329,7 +329,8 @@ fun DashboardScreen(
 private fun ServiceIndicator(
     label: String,
     port: Int,
-    status: ServiceStatus
+    status: ServiceStatus,
+    bound: String?
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -353,10 +354,11 @@ private fun ServiceIndicator(
         Text(
             text = when (status) {
                 ServiceStatus.UNSUPPORTED -> "N/A"
+                ServiceStatus.RUNNING -> if (!bound.isNullOrBlank()) bound else "LISTENING · :$port"
                 else -> "${status.label.uppercase()} · :$port"
             },
             color = if (status == ServiceStatus.ERROR) StateErr else InkMuted,
-            fontSize = 11.sp,
+            fontSize = 10.5.sp,
             fontFamily = FontFamily.Monospace
         )
     }

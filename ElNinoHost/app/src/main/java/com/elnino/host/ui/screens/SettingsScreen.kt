@@ -186,7 +186,7 @@ fun SettingsScreen(
         }
 
         Text(
-            text = "Stock unrooted Android blocks privileged ports below 1024 (including 53, 80, and 443) and routes hotspot DNS through Android's built-in dnsmasq. DNS on port 8053 is NOT sufficient for direct PS5 compatibility because PS5 only queries port 53; an offline router forwarding :53 → :8053 and :443 → :8443 is required without root.",
+            text = "PS5 Manual HTTP Proxy (experimental): set Proxy Server to your phone hotspot IP and Port to $httpPort. Unrooted Android blocks ports < 1024 (53, 80, 443); DNS on port 8053 is NOT directly usable by PS5 without :53 forwarding.",
             color = InkMuted,
             fontSize = 12.sp,
             lineHeight = 18.sp

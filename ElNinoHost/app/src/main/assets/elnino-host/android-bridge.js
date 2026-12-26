@@ -21,6 +21,7 @@
 
 const dgram = require('dgram');
 const fs = require('fs');
+const http = require('http');
 const https = require('https');
 const net = require('net');
 const path = require('path');
@@ -42,7 +43,7 @@ const dataDir = path.resolve(args['data-dir'] || __dirname);
 const defaultEntry = args['entry'] || 'tools/host.js';
 
 let ipcSocket = null;
-let activeHandles = { https: null, dns: null };
+let activeHandles = { http: null, https: null, dns: null };
 let activeScriptPath = null;
 let hostStarting = false;
 let currentMode = 'elnino';
@@ -143,6 +144,229 @@ function closeHandle(kind) {
   });
 }
 
+function parseDnsQuestionName(msg) {
+  try {
+    if (!msg || msg.length < 13) return 'unknown';
+    const labels = [];
+    let pos = 12;
+    while (pos < msg.length && pos < 255) {
+      const len = msg[pos++];
+      if (len === 0) break;
+      if ((len & 0xc0) !== 0 || pos + len > msg.length) return 'unknown';
+      labels.push(msg.subarray(pos, pos + len).toString('ascii'));
+      pos += len;
+    }
+    return labels.length ? labels.join('.') : 'unknown';
+  } catch (_) {
+    return 'unknown';
+  }
+}
+
+const MANUALS_HOST_RE = /^(?:[a-z0-9-]+\.)?manuals\.playstation\.(?:net|com)$/i;
+const PROXY_SOCKET_TIMEOUT_MS = 30000;
+
+function isAllowedManualsHost(hostname) {
+  return MANUALS_HOST_RE.test(String(hostname || '').replace(/\.$/, '').toLowerCase());
+}
+
+function isBlockedSonyHost(hostname) {
+  const h = String(hostname || '').replace(/\.$/, '').toLowerCase();
+  return (
+    h === 'playstation.net' ||
+    h.endsWith('.playstation.net') ||
+    h === 'playstation.com' ||
+    h.endsWith('.playstation.com') ||
+    h === 'sonyentertainmentnetwork.com' ||
+    h.endsWith('.sonyentertainmentnetwork.com') ||
+    h.includes('scea')
+  );
+}
+
+function parseConnectTarget(rawTarget) {
+  const target = String(rawTarget || '').trim();
+  if (!target) return null;
+  let host = '';
+  let portStr = '';
+  if (target.startsWith('[')) {
+    const closeBracket = target.indexOf(']');
+    if (closeBracket === -1) return null;
+    host = target.slice(1, closeBracket);
+    if (target[closeBracket + 1] !== ':') return null;
+    portStr = target.slice(closeBracket + 2);
+  } else {
+    const colonIdx = target.lastIndexOf(':');
+    if (colonIdx <= 0 || colonIdx === target.length - 1) return null;
+    host = target.slice(0, colonIdx);
+    portStr = target.slice(colonIdx + 1);
+  }
+  const port = Number(portStr);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return { host: host.replace(/\.$/, '').toLowerCase(), port };
+}
+
+function safeWriteAndClose(socket, payload) {
+  if (!socket || socket.destroyed) return;
+  try {
+    if (socket.writable) {
+      socket.end(payload);
+    } else {
+      socket.destroy();
+    }
+  } catch (_) {
+    try { socket.destroy(); } catch (__) {}
+  }
+}
+
+function startHttpConnectProxy(bindHost, httpPort, httpsPort) {
+  return new Promise((resolve) => {
+    const proxy = http.createServer((req, res) => {
+      const clientIp = req.socket && req.socket.remoteAddress;
+      const rawUrl = String(req.url || '/');
+      let parsedHost = '';
+      let parsedPath = rawUrl;
+      try {
+        const u = new URL(rawUrl.startsWith('http') ? rawUrl : `http://${req.headers.host || 'localhost'}${rawUrl}`);
+        parsedHost = u.hostname.replace(/\.$/, '').toLowerCase();
+        parsedPath = u.pathname + u.search;
+      } catch (_) {}
+
+      reportClient(clientIp, 'HTTP-PROXY', `${req.method} ${rawUrl}`, req.headers && req.headers['user-agent']);
+
+      if (isAllowedManualsHost(parsedHost)) {
+        const location = `https://${parsedHost}${parsedPath}`;
+        log('info', 'Proxy', `HTTP 302 ${rawUrl} -> ${location} (client=${clientIp || 'unknown'})`);
+        res.writeHead(302, { Location: location, Connection: 'close' });
+        res.end();
+        return;
+      }
+
+      if (isBlockedSonyHost(parsedHost)) {
+        log('info', 'Proxy', `HTTP 403 blocked offline domain: ${rawUrl} (client=${clientIp || 'unknown'})`);
+        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', Connection: 'close' });
+        res.end('blocked offline');
+        return;
+      }
+
+      res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8', Connection: 'close' });
+      res.end('ElNino Host offline HTTP CONNECT proxy');
+    });
+
+    proxy.on('clientError', (err, socket) => {
+      if (err && err.code === 'ECONNRESET') {
+        socket.destroy();
+        return;
+      }
+      safeWriteAndClose(socket, 'HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+    });
+
+    proxy.on('connect', (req, clientSocket, head) => {
+      const clientIp = clientSocket && clientSocket.remoteAddress;
+      const rawTarget = String(req.url || '');
+      const parsed = parseConnectTarget(rawTarget);
+
+      clientSocket.setTimeout(PROXY_SOCKET_TIMEOUT_MS, () => {
+        log('debug', 'Proxy', `CONNECT client timeout: ${rawTarget} (client=${clientIp || 'unknown'})`);
+        clientSocket.destroy();
+      });
+
+      if (!parsed) {
+        log('warn', 'Proxy', `CONNECT 400 malformed target: ${rawTarget} (client=${clientIp || 'unknown'})`);
+        safeWriteAndClose(clientSocket, 'HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+        return;
+      }
+
+      reportClient(clientIp, 'HTTP-PROXY', `CONNECT ${rawTarget}`, req.headers && req.headers['user-agent']);
+
+      // Strict allowlist: tunnel ONLY the intended User's Guide hostname on HTTPS port 443.
+      // Preserves the raw TLS ClientHello, SNI, and handshake verbatim to local tools/host.js.
+      if (isAllowedManualsHost(parsed.host) && parsed.port === 443) {
+        let closed = false;
+        let upstreamConnected = false;
+        const upstream = net.connect({ host: '127.0.0.1', port: httpsPort });
+        upstream.setTimeout(PROXY_SOCKET_TIMEOUT_MS);
+
+        const tearDown = () => {
+          if (closed) return;
+          closed = true;
+          if (!upstream.destroyed) upstream.destroy();
+          if (!clientSocket.destroyed) clientSocket.destroy();
+        };
+
+        upstream.once('connect', () => {
+          if (clientSocket.destroyed) {
+            tearDown();
+            return;
+          }
+          upstreamConnected = true;
+          log('info', 'Proxy', `CONNECT ${rawTarget} -> 127.0.0.1:${httpsPort} (client=${clientIp || 'unknown'})`);
+          try {
+            clientSocket.write('HTTP/1.1 200 Connection Established\r\nProxy-Agent: ElNinoHost\r\n\r\n');
+            if (head && head.length) upstream.write(head);
+            upstream.pipe(clientSocket);
+            clientSocket.pipe(upstream);
+          } catch (_) {
+            tearDown();
+          }
+        });
+
+        upstream.on('timeout', () => {
+          log('debug', 'Proxy', `CONNECT upstream timeout: ${rawTarget}`);
+          tearDown();
+        });
+        upstream.on('error', (err) => {
+          log('error', 'Proxy', `CONNECT upstream error for ${rawTarget}: ${err.message}`);
+          if (!closed && !upstreamConnected && !clientSocket.destroyed) {
+            safeWriteAndClose(clientSocket, 'HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n');
+          }
+          tearDown();
+        });
+        upstream.on('close', tearDown);
+
+        clientSocket.on('error', (err) => {
+          if (err && err.code !== 'ECONNRESET') {
+            log('debug', 'Proxy', `CONNECT client error for ${rawTarget}: ${err.message}`);
+          }
+          tearDown();
+        });
+        clientSocket.on('close', tearDown);
+        return;
+      }
+
+      if (isBlockedSonyHost(parsed.host)) {
+        log('info', 'Proxy', `CONNECT 403 blocked offline domain: ${rawTarget} (client=${clientIp || 'unknown'})`);
+        safeWriteAndClose(clientSocket, 'HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+        return;
+      }
+
+      log('warn', 'Proxy', `CONNECT 502 offline host/port rejected: ${rawTarget} (client=${clientIp || 'unknown'})`);
+      safeWriteAndClose(clientSocket, 'HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n');
+    });
+
+    activeHandles.http = proxy;
+    proxy.on('listening', () => {
+      const addr = proxy.address();
+      const bound = addr && typeof addr === 'object' ? `${addr.address}:${addr.port}` : String(addr || '');
+      log('info', 'Proxy', `HTTP CONNECT proxy listening on ${bound} (tunnels manuals.playstation.{net,com}:443 -> 127.0.0.1:${httpsPort})`);
+      setServiceState('http', 'RUNNING', { bound });
+      resolve(true);
+    });
+    proxy.on('error', (err) => {
+      const text = formatBindError('HTTP Proxy', httpPort, err);
+      log('error', 'Proxy', text);
+      setServiceState('http', 'ERROR', { error: text });
+      if (activeHandles.http === proxy) activeHandles.http = null;
+      resolve(false);
+    });
+    proxy.on('close', () => {
+      if (activeHandles.http === proxy) activeHandles.http = null;
+      setServiceState('http', 'STOPPED');
+    });
+
+    setServiceState('http', 'STARTING');
+    proxy.listen(httpPort, bindHost);
+  });
+}
+
 function installObservers() {
   if (hookInstalled) return;
   hookInstalled = true;
@@ -188,6 +412,20 @@ function installObservers() {
       // (ignore ephemeral forwarding sockets opened later inside forward()).
       if (!activeHandles.dns) {
         activeHandles.dns = socket;
+        const origSend = socket.send.bind(socket);
+        socket.send = function observedSend(buf, portOrOffset, addressOrLength, ...rest) {
+          let targetDesc = '';
+          if (typeof addressOrLength === 'string') {
+            targetDesc = `${addressOrLength}:${portOrOffset}`;
+          } else if (typeof rest[0] === 'string') {
+            targetDesc = `${rest[0]}:${addressOrLength}`;
+          }
+          if (targetDesc) {
+            const len = Buffer.isBuffer(buf) ? buf.length : 0;
+            log('debug', 'ElNino', `DNS reply sent (${len}B) -> ${targetDesc}`);
+          }
+          return origSend(buf, portOrOffset, addressOrLength, ...rest);
+        };
         socket.on('listening', () => {
           let bound = '';
           try {
@@ -204,8 +442,10 @@ function installObservers() {
           setServiceState('dns', 'ERROR', { error: text });
           if (activeHandles.dns === socket) activeHandles.dns = null;
         });
-        socket.on('message', (_msg, rinfo) => {
-          reportClient(rinfo && rinfo.address, 'DNS', 'udp-query', '');
+        socket.on('message', (msg, rinfo) => {
+          const qname = parseDnsQuestionName(msg);
+          log('debug', 'ElNino', `DNS query from ${rinfo && rinfo.address}:${rinfo && rinfo.port} for ${qname}`);
+          reportClient(rinfo && rinfo.address, 'DNS', qname, '');
         });
         socket.on('close', () => {
           if (activeHandles.dns === socket) {
@@ -221,9 +461,10 @@ function installObservers() {
 
 async function stopAllServices() {
   hostStarting = false;
+  setServiceState('http', activeHandles.http ? 'STOPPING' : 'STOPPED');
   setServiceState('https', activeHandles.https ? 'STOPPING' : 'STOPPED');
   setServiceState('dns', activeHandles.dns ? 'STOPPING' : 'STOPPED');
-  await Promise.all([closeHandle('https'), closeHandle('dns')]);
+  await Promise.all([closeHandle('http'), closeHandle('https'), closeHandle('dns')]);
   setServiceState('http', 'STOPPED');
   setServiceState('https', 'STOPPED');
   setServiceState('dns', 'STOPPED');
@@ -232,7 +473,7 @@ async function stopAllServices() {
 
 async function startElNinoHost(cmd) {
   // Close any previous handles first so repeated START taps restart cleanly.
-  if (activeHandles.https || activeHandles.dns) {
+  if (activeHandles.http || activeHandles.https || activeHandles.dns) {
     await stopAllServices();
   }
 
@@ -247,6 +488,7 @@ async function startElNinoHost(cmd) {
 
   const bindHost = cmd.host || '0.0.0.0';
   const advertiseIp = (cmd.advertiseIp && cmd.advertiseIp.trim()) ? cmd.advertiseIp.trim() : '192.168.43.1';
+  const httpPort = Number(cmd.httpPort || 8080);
   const httpsPort = Number(cmd.httpsPort || 8443);
   const dnsPort = Number(cmd.dnsPort || 8053);
   // Default to loopback so unknown DNS queries fail fast offline instead of stalling 3s on a hardcoded router IP.
@@ -310,14 +552,13 @@ async function startElNinoHost(cmd) {
     log('warn', 'Bridge', `No hotspot IP detected yet; advertising fallback ${advertiseIp}. Turn on Personal Hotspot and restart.`);
   }
 
-  // tools/host.js only serves HTTPS and UDP DNS — never fake HTTP RUNNING.
-  setServiceState('http', 'UNSUPPORTED', {
-    error: 'tools/host.js serves HTTPS + DNS only (no plain HTTP listener).',
-  });
   setServiceState('https', 'STARTING');
   setServiceState('dns', 'STARTING');
 
   installObservers();
+
+  // Start real unprivileged HTTP CONNECT proxy (tunnels manuals.playstation.*:443 -> local tools/host.js).
+  await startHttpConnectProxy(bindHost, httpPort, httpsPort);
 
   const savedArgv = process.argv.slice();
   const savedCwd = process.cwd();
@@ -400,9 +641,8 @@ async function handleCommand(rawLine) {
       await startElNinoHost(cmd);
       break;
     case 'start_http':
-      setServiceState('http', 'UNSUPPORTED', {
-        error: 'tools/host.js serves HTTPS + DNS only (no plain HTTP listener).',
-      });
+      if (activeHandles.http) await closeHandle('http');
+      await startHttpConnectProxy(cmd.host || '0.0.0.0', Number(cmd.httpPort || 8080), Number(cmd.httpsPort || 8443));
       break;
     case 'stop_all':
     case 'stop_https':
@@ -410,6 +650,7 @@ async function handleCommand(rawLine) {
       await stopAllServices();
       break;
     case 'stop_http':
+      await closeHandle('http');
       setServiceState('http', 'STOPPED');
       break;
     case 'ping':
