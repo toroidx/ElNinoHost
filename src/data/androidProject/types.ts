@@ -4,12 +4,13 @@ export type FileCategory =
   | 'Core & Networking'
   | 'Node.js Runtime & Service'
   | 'Compose UI'
+  | 'Release & CI'
   | 'Documentation';
 
 export interface ProjectFile {
   path: string;
   category: FileCategory;
-  language: 'kotlin' | 'xml' | 'gradle' | 'cpp' | 'javascript' | 'markdown' | 'toml' | 'properties' | 'text';
+  language: 'kotlin' | 'xml' | 'gradle' | 'cpp' | 'javascript' | 'markdown' | 'toml' | 'properties' | 'text' | 'yaml' | 'shell';
   description: string;
   content: string;
 }

@@ -42,25 +42,26 @@ $ANDROID_NDK_HOME/toolchains/llvm/prebuilt/*/bin/llvm-readelf -l \\
   },
   {
     num: '04',
-    title: 'Generate Gradle Wrapper, Build & Install on OnePlus 13R',
-    body: 'Repo: https://github.com/toroidx/ElNinoHost. Run assembleDebug only after supplying libnode.so and node headers (or pass -Pelnino.allowStubBuild=true strictly for diagnostics without Node.js).',
-    code: `gradle wrapper --gradle-version 8.11.1
-./gradlew clean assembleDebug
-
-# Diagnostics-only APK (NO Node.js runtime, displays STUB APK banner):
-# ./gradlew assembleDebug -Pelnino.allowStubBuild=true
-
-adb install -r app/build/outputs/apk/debug/app-debug.apk`,
+    title: 'Configure GitHub Actions Signed Release Secrets',
+    body: 'Repo: https://github.com/toroidx/ElNinoHost. Never commit keystores or passwords. Add ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD as GitHub Repository Secrets (plus optional LIBNODE_RELEASE_URL / LIBNODE_RELEASE_SHA256 variables).',
+    code: `keytool -genkeypair -v -keystore elnino-release.jks -alias elnino \\
+  -keyalg RSA -keysize 4096 -validity 10000
+base64 -w 0 elnino-release.jks`,
   },
   {
     num: '05',
-    title: 'Configure OnePlus OxygenOS Background Permissions',
-    body: 'Open App info → Battery usage → Allow background activity so OxygenOS does not suspend the foreground Node.js service when the screen locks.',
+    title: 'Tag a Release to Publish Standalone ARM64 APK',
+    body: 'Pushing a v* tag runs .github/workflows/release-apk.yml: verifies ARM64 libnode.so (16 KB aligned) + tools/host.js, rejects stub flags, builds signed assembleRelease, verifies APK contents + signature, and publishes to GitHub Releases.',
+    code: `git tag v2.1.0
+git push origin v2.1.0
+
+# Local manual check before tagging:
+./scripts/verify-release-inputs.sh --entry tools/host.js`,
   },
   {
     num: '06',
-    title: 'Run 3-Tier Verification (Never Count Self-Test as ElNino)',
-    body: 'Enable Personal Hotspot, start HTTP/HTTPS/DNS, and run Diagnostics → Run All Tests. Tier 1 checks 127.0.0.1, Tier 2 checks the AP interface IP, and Tier 3 requires an actual connection from a second device on the hotspot with SELF-TEST MODE turned off.',
+    title: 'Install on OnePlus 13R & Run 3-Tier Verification',
+    body: 'Download ElNinoHost-<version>-arm64-v8a-release.apk from GitHub Releases and install once. Enable Personal Hotspot, tap Start All, and verify Tier 1 (127.0.0.1), Tier 2 (AP IP), and Tier 3 (second device connected to hotspot with SELF-TEST MODE off).',
     code: `http://<hotspot-ip>:8080/health
 https://<hotspot-ip>:8443/health
 dig -p 8053 @<hotspot-ip> manuals.playstation.net`,

@@ -24,7 +24,7 @@ export default function App() {
   const [hotspotIp, setHotspotIp] = useState('192.168.43.1');
   const [ports, setPorts] = useState({ httpsPort: 8443, httpPort: 8080, dnsPort: 8053 });
   const [customAssets, setCustomAssets] = useState<UserElNinoAsset[]>([]);
-  const [entryFile, setEntryFile] = useState('');
+  const [entryFile, setEntryFile] = useState('tools/host.js');
   const [isExporting, setIsExporting] = useState(false);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
 

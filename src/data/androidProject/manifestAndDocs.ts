@@ -182,88 +182,109 @@ export const manifestAndDocsFiles: ProjectFile[] = [
     path: 'README.md',
     category: 'Documentation',
     language: 'markdown',
-    description: 'Accurate overview of ElNino Host v2.0.0, strict status reporting, and repo linkage.',
-    content: `# ElNino Host (Kotlin / Jetpack Compose / ARM64)
+    description: 'Overview of ElNino Host standalone ARM64 release APK, GitHub Releases installation, offline hotspot usage, and stock Android limitations.',
+    content: `# ElNino Host (Standalone ARM64 Android APK)
 
 Repository: https://github.com/toroidx/ElNinoHost
 
-Native Android wrapper designed for **OnePlus 13R (Android 17, min Android 8.0, ARM64, stock & unrooted)** to run your unmodified **ElNino Node.js** host offline alongside honest hotspot and DNS diagnostics.
+Self-contained Android app designed for **OnePlus 13R (Android 17, min Android 8.0, ARM64, stock & unrooted)** that bundles an embedded ARM64 Node.js runtime and your unmodified **ElNino server** (\`tools/host.js\`) for offline local hosting — no PC, Android Studio, Termux, root, or Shizuku required at runtime.
 
-## Key Design Guarantees
-- **No false RUNNING status:** \`android-bridge.js\` reports \`RUNNING\` only after a listener callback confirms bind success. Missing exported functions report \`UNSUPPORTED\`. Missing entry files report \`ERROR\`.
-- **Separate SELF-TEST MODE:** The diagnostic host (\`bridge-selftest.js\`) never silently impersonates ElNino. Every UI card, notification, log line, and \`/health\` response explicitly displays \`SELF-TEST MODE\`.
-- **Nested entry paths supported:** Configure paths like \`tools/host.js\` with path-traversal protection and on-device folder import via Android Storage Access Framework (SAF).
-- **Fail-fast native build:** Gradle/CMake refuses to silently compile a stub APK unless you explicitly pass \`-Pelnino.allowStubBuild=true\`.
-- **Honest 3-tier verification:** Separates Local Loopback, Phone Interface IP, and real External Remote Device traffic.
+## Download & Install from GitHub Releases
+1. Open **https://github.com/toroidx/ElNinoHost/releases** on your OnePlus 13R.
+2. Download the latest \`ElNinoHost-<version>-arm64-v8a-release.apk\` (and optionally verify it against \`SHA256SUMS.txt\`).
+3. Tap the APK to install (allow **Install unknown apps** for your browser if prompted).
+4. Once installed, no extra runtime, Node.js, or server downloads are required.
 
-See **BUILD_INSTRUCTIONS.md** and **ANDROID_COMPATIBILITY.md** for exact setup steps and missing external dependencies.
+## Phone-Only Offline Workflow
+1. Open **ElNino Host** and grant Notification / Nearby Wi-Fi Devices permissions when prompted.
+2. Open OxygenOS **Personal Hotspot** (mobile data can stay OFF).
+3. Tap **Start All** in ElNino Host. A persistent notification keeps the foreground service active while hosting.
+4. Connect your PS5 to the OnePlus 13R hotspot Wi-Fi.
+
+## What Works Offline vs. Stock Android Limitations
+- **Works offline:** Embedded ARM64 Node.js runtime, original \`tools/host.js\` extraction, self-signed ECDSA TLS certificate generation, HTTP/HTTPS serving on unprivileged ports (\`8080\` / \`8443\`), UDP DNS listener on unprivileged port (\`8053\`), hotspot IP detection, and 3-tier connectivity diagnostics.
+- **Unavoidable on stock unrooted Android 17:** Apps cannot bind privileged ports \`53\`, \`80\`, or \`443\` (\`EACCES\`), cannot override hotspot DHCP Option 6 (which points clients to Android’s built-in \`dnsmasq\` on port \`53\`), and cannot use \`VpnService\` to intercept tethered hotspot client traffic. See **ANDROID_COMPATIBILITY.md** for details.
+- **Never fakes success:** Missing original hooks report \`UNSUPPORTED\`; missing entry files report \`ERROR\`; \`SELF-TEST MODE\` is always labeled separately; Tier 3 remote reachability stays unverified until a real remote device connects.
+
+See **BUILD_INSTRUCTIONS.md** for the GitHub Actions release pipeline and required build inputs.
 `,
   },
   {
     path: 'BUILD_INSTRUCTIONS.md',
     category: 'Documentation',
     language: 'markdown',
-    description: 'Reproducible build guide listing every missing external dependency, fail-fast stub flag, SAF import, and exact APK build commands.',
-    content: `# Build Instructions — ElNino Host
+    description: 'Reproducible standalone release build guide covering required binaries, original tools/host.js placement, GitHub Actions signing secrets, and APK verification.',
+    content: `# Build & Release Instructions — ElNino Host
 
-## 1. Missing External Dependencies (Required for Functional APK)
-Source-only exports do **not** include compiled native binaries or third-party proprietary/original host files. Supply all items below before producing a functional Node.js APK:
+## 1. Required Inputs (Not Included in Source-Only Export)
+The Gradle release task (\`verifyStandaloneReleaseInputs\`) and GitHub Actions workflow (\`.github/workflows/release-apk.yml\`) **fail the build** unless every item below is present:
 
-| Dependency | Location / Tool | Notes |
+| Required Input | Repository Path / Secret | Notes |
 | --- | --- | --- |
-| **ARM64 \`libnode.so\`** (Node 20/22 LTS) | \`app/src/main/jniLibs/arm64-v8a/libnode.so\` | Must be compiled for \`arm64-v8a\` with 16 KB ELF alignment (\`LOAD align >= 0x4000\`) |
-| **Node.js C/C++ headers** | \`app/src/main/cpp/include/node/node.h\` (+ companion headers) | Must match the exact version of \`libnode.so\` |
-| **Android SDK (API 36; API 37 for Android 17)** | Android Studio SDK Manager | Set \`compileSdk\` / \`targetSdk\` to \`37\` once API 37 SDK is installed |
-| **Android NDK r27+** | Android Studio SDK Manager → SDK Tools | Compiles \`native-node-bridge.cpp\` |
-| **CMake 3.22.1** | Android Studio SDK Manager → SDK Tools | Builds \`libelnino-node-bridge.so\` |
-| **Gradle Wrapper (\`gradlew\`, \`gradle-wrapper.jar\`)** | Project root \`ElNinoHost/\` | Generated by Android Studio sync or \`gradle wrapper --gradle-version 8.11.1\` |
-| **Original ElNino Node.js directory** | \`app/src/main/assets/elnino-host/\` (or import on-device via Settings → Import Folder) | Preserves original files unmodified |
+| **ARM64 \`libnode.so\`** | \`app/src/main/jniLibs/arm64-v8a/libnode.so\` | Must be ELF64 AArch64 and 16 KB page-aligned (\`LOAD align >= 0x4000\`). Alternatively set GitHub repo variable \`LIBNODE_RELEASE_URL\` (+ optional \`LIBNODE_RELEASE_SHA256\`). |
+| **Node.js C/C++ headers** | \`app/src/main/cpp/include/node/node.h\` (+ companion headers) | Must match the exact version of \`libnode.so\`. |
+| **Original ElNino server** | \`app/src/main/assets/elnino-host/tools/host.js\` (+ all companion files, payloads, certs) | Packaged verbatim inside the APK. Default entry point is \`tools/host.js\`. |
+| **Release signing keystore** | GitHub Secrets (never committed to Git) | \`ANDROID_KEYSTORE_BASE64\`, \`ANDROID_KEYSTORE_PASSWORD\`, \`ANDROID_KEY_ALIAS\`, \`ANDROID_KEY_PASSWORD\`. |
 
-## 2. Fail-Fast Build Behavior (No Silent Stubs)
-By default, \`elnino.allowStubBuild=false\` in \`gradle.properties\`.
-- Running \`./gradlew assembleDebug\` **fails with CMake FATAL_ERROR** if \`libnode.so\` or \`include/node/node.h\` is missing.
-- To build a **diagnostics-only APK** (hotspot monitor, port probes, DNS RFC 1035 tests, TLS cert generator — **NO Node.js runtime**) explicitly opt in:
-  \`\`\`bash
-  ./gradlew assembleDebug -Pelnino.allowStubBuild=true
-  \`\`\`
-  The app banner, Dashboard, and notification prominently display **\`STUB APK — NO NODE.JS\`**.
+Toolchain pinned in GitHub Actions: JDK 17 (Temurin), Android SDK API 36, Build-Tools \`36.0.0\`, NDK \`27.2.12479018\` (r27c), CMake \`3.22.1\`, Gradle \`8.11.1\`.
 
-## 3. Verify 16 KB Alignment on \`libnode.so\`
+## 2. Configure GitHub Actions Signed Releases
+1. Generate an upload/release keystore locally (do **not** commit \`.jks\` files):
+   \`\`\`bash
+   keytool -genkeypair -v -keystore elnino-release.jks -alias elnino \\
+     -keyalg RSA -keysize 4096 -validity 10000
+   base64 -w 0 elnino-release.jks
+   \`\`\`
+2. Add these **Repository Secrets** in GitHub → Settings → Secrets and variables → Actions:
+   - \`ANDROID_KEYSTORE_BASE64\` (base64 output above)
+   - \`ANDROID_KEYSTORE_PASSWORD\`
+   - \`ANDROID_KEY_ALIAS\`
+   - \`ANDROID_KEY_PASSWORD\`
+3. Optionally set **Repository Variables**:
+   - \`LIBNODE_RELEASE_URL\` — direct URL to a 16 KB-aligned ARM64 \`libnode.so\` + headers archive (used only if not committed directly to the repo)
+   - \`LIBNODE_RELEASE_SHA256\` — expected SHA-256 checksum of that archive
+   - \`STRICT_16KB_ALIGN\` — defaults to \`true\` for Android 15–17 compatibility
+4. Push the original ElNino directory into \`app/src/main/assets/elnino-host/\` (confirm \`tools/host.js\` exists).
+5. Push a version tag to trigger an automated signed GitHub Release:
+   \`\`\`bash
+   git tag v2.1.0
+   git push origin v2.1.0
+   \`\`\`
+
+The workflow automatically:
+- Rejects \`elnino.allowStubBuild=true\`
+- Verifies \`libnode.so\` is AArch64 and 16 KB aligned via \`llvm-readelf\`
+- Verifies \`tools/host.js\` and \`android-bridge.js\` exist
+- Builds a signed ARM64-only release APK (\`assembleRelease\`)
+- Verifies the APK zip actually contains \`lib/arm64-v8a/libnode.so\`, \`lib/arm64-v8a/libelnino-node-bridge.so\`, and \`assets/elnino-host/tools/host.js\`
+- Verifies the APK signature with \`apksigner\`
+- Publishes the APK + \`SHA256SUMS.txt\` to GitHub Releases
+
+## 3. Manual Local Verification & Build
 \`\`\`bash
-$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/*/bin/llvm-readelf -l \\
-  app/src/main/jniLibs/arm64-v8a/libnode.so | grep -A1 LOAD
+./scripts/verify-release-inputs.sh --entry tools/host.js
+gradle wrapper --gradle-version 8.11.1
+export ELNINO_KEYSTORE_PATH=/path/to/elnino-release.jks
+export ELNINO_KEYSTORE_PASSWORD=...
+export ELNINO_KEY_ALIAS=elnino
+export ELNINO_KEY_PASSWORD=...
+./gradlew clean assembleRelease -Pelnino.allowStubBuild=false -Pelnino.entryFile=tools/host.js
+./scripts/verify-release-inputs.sh --entry tools/host.js \\
+  --apk app/build/outputs/apk/release/app-release.apk
 \`\`\`
-Ensure \`Align\` is \`0x4000\` or larger.
 
-## 4. Integrating Original ElNino Files (Supports Nested Paths)
-Option A — **Bundle into APK:** Copy the original ElNino directory into \`app/src/main/assets/elnino-host/\` (for example \`app/src/main/assets/elnino-host/tools/host.js\`).
-Option B — **Import directly on OnePlus 13R:** Open **Settings → Import ElNino Folder** (Android Storage Access Framework) to copy an entire directory into \`filesDir/elnino-host/\` without rebuilding.
-
-Then set **Entry File** (e.g. \`tools/host.js\`) in **Settings** and select **Host Mode → Original ElNino**.
-Optional hook interface for strict \`RUNNING\` verification (if your entry file exports none, the bridge reports \`UNSUPPORTED\` instead of faking \`RUNNING\`):
+## 4. Optional Original ElNino Hook Interface
+If your \`tools/host.js\` exports the lifecycle hooks below, the bridge awaits actual listener bind callbacks before reporting \`RUNNING\`. Without them, the bridge reports \`UNSUPPORTED\` instead of faking \`RUNNING\`:
 \`\`\`js
 module.exports = {
-  async startHttp({ host, port }) { /* resolve only after server.listen callback */ return \`\${host}:\${port}\`; },
-  async stopHttp() { /* resolve after server.close */ },
+  async startHttp({ host, port }) { return \`\${host}:\${port}\`; },
+  async stopHttp() {},
   async startHttps({ host, port, certPath, keyPath }) { return \`\${host}:\${port}\`; },
   async stopHttps() {},
   async startDns({ host, port }) { return \`\${host}:\${port}\`; },
   async stopDns() {}
 };
 \`\`\`
-
-## 5. Exact Build & Install Commands
-\`\`\`bash
-gradle wrapper --gradle-version 8.11.1
-./gradlew clean assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-\`\`\`
-
-## 6. Verification Checklist (Real Hardware Required)
-1. Confirm **no** \`STUB APK\` banner appears (requires real \`libnode.so\`).
-2. Enable Personal Hotspot on OnePlus 13R and confirm AP interface + gateway IP.
-3. Verify \`Tier 1\` (loopback), \`Tier 2\` (hotspot IP), and **\`Tier 3\` (second device connected to hotspot)**.
-4. Check \`SELF-TEST MODE\` is OFF before treating any test as proof that the original ElNino server works.
 `,
   },
 ];

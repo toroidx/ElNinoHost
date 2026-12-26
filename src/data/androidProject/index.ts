@@ -2,6 +2,7 @@ import JSZip from 'jszip';
 import { coreKotlinFiles } from './coreKotlinFiles';
 import { gradleFiles } from './gradleFiles';
 import { manifestAndDocsFiles } from './manifestAndDocs';
+import { releasePipelineFiles } from './releasePipelineFiles';
 import { serviceAndNodeFiles } from './serviceAndNodeFiles';
 import { FileCategory, ProjectFile, UserElNinoAsset } from './types';
 import { uiKotlinFiles } from './uiKotlinFiles';
@@ -14,6 +15,7 @@ export const ALL_PROJECT_FILES: ProjectFile[] = [
   ...coreKotlinFiles,
   ...serviceAndNodeFiles,
   ...uiKotlinFiles,
+  ...releasePipelineFiles,
 ];
 
 export const FILE_CATEGORIES: FileCategory[] = [
@@ -22,6 +24,7 @@ export const FILE_CATEGORIES: FileCategory[] = [
   'Core & Networking',
   'Node.js Runtime & Service',
   'Compose UI',
+  'Release & CI',
   'Documentation',
 ];
 

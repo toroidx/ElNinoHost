@@ -56,6 +56,8 @@ class ElNinoApplication : Application() {
     description: 'Immutable state models with explicit UNSUPPORTED/STOPPING states, HostMode (ELNINO vs SELF_TEST), NodeLifecycleState, and self-test attribution on connectivity checks.',
     content: `package com.elnino.host.model
 
+import com.elnino.host.BuildConfig
+
 enum class ServiceStatus(val label: String) {
     STOPPED("Stopped"),
     STARTING("Starting"),
@@ -132,8 +134,8 @@ data class HostConfig(
     val httpPort: Int = 8080,
     val httpsPort: Int = 8443,
     val dnsPort: Int = 8053,
-    // Blank by default — never assume server.js exists. Supports nested paths like "tools/host.js".
-    val entryFile: String = "",
+    // Defaults to packaged entry point ("tools/host.js"); overridable in Settings.
+    val entryFile: String = BuildConfig.ELNINO_DEFAULT_ENTRY_FILE,
     val enableWakeLock: Boolean = true,
     val autoRegenerateCertOnIpChange: Boolean = true
 )
@@ -262,6 +264,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.elnino.host.BuildConfig
 import com.elnino.host.model.HostConfig
 import com.elnino.host.model.HostMode
 import kotlinx.coroutines.flow.Flow
@@ -292,7 +295,7 @@ class HostPreferences(private val context: Context) {
             httpPort = prefs[Keys.HTTP_PORT] ?: 8080,
             httpsPort = prefs[Keys.HTTPS_PORT] ?: 8443,
             dnsPort = prefs[Keys.DNS_PORT] ?: 8053,
-            entryFile = prefs[Keys.ENTRY_FILE] ?: "",
+            entryFile = prefs[Keys.ENTRY_FILE] ?: BuildConfig.ELNINO_DEFAULT_ENTRY_FILE,
             enableWakeLock = prefs[Keys.WAKE_LOCK] ?: true,
             autoRegenerateCertOnIpChange = prefs[Keys.AUTO_CERT] ?: true
         )

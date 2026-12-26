@@ -102,7 +102,7 @@ kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "ko
     path: 'app/build.gradle.kts',
     category: 'Gradle & Native',
     language: 'gradle',
-    description: 'Fixed Kotlin 2.1 top-level compilerOptions block, explicit fail-fast libnode.so guard, BuildConfig.IS_STUB_BUILD flag, and ARM64 16 KB alignment.',
+    description: 'Standalone ARM64 release config with Kotlin 2.1 top-level compilerOptions, env-var-only release signing, pinned NDK r27c, fail-fast libnode.so & tools/host.js guards, and 16 KB alignment.',
     content: `import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -117,28 +117,53 @@ val allowStubBuild: Boolean = providers
     .orElse(false)
     .get()
 
+val defaultEntryFile: String = providers
+    .gradleProperty("elnino.entryFile")
+    .orElse(providers.environmentVariable("ELNINO_DEFAULT_ENTRY_FILE"))
+    .orElse("tools/host.js")
+    .get()
+    .trim()
+    .replace('\\\\', '/')
+    .removePrefix("./")
+    .removePrefix("/")
+
 val libNodeSoFile = file("src/main/jniLibs/arm64-v8a/libnode.so")
 val nodeHeaderFile = file("src/main/cpp/include/node/node.h")
+val packagedEntryFile = file("src/main/assets/elnino-host/\$defaultEntryFile")
 val hasEmbeddedNode = libNodeSoFile.exists() && nodeHeaderFile.exists()
 val isStubBuild = !hasEmbeddedNode
+
+// Release signing is strictly environment-driven so no private keys or passwords live in Git.
+val keystorePath = System.getenv("ELNINO_KEYSTORE_PATH")
+val keystorePassword = System.getenv("ELNINO_KEYSTORE_PASSWORD")
+val keyAliasEnv = System.getenv("ELNINO_KEY_ALIAS")
+val keyPasswordEnv = System.getenv("ELNINO_KEY_PASSWORD")
+val hasReleaseSigning =
+    !keystorePath.isNullOrBlank() &&
+    !keystorePassword.isNullOrBlank() &&
+    !keyAliasEnv.isNullOrBlank() &&
+    !keyPasswordEnv.isNullOrBlank() &&
+    file(keystorePath).exists()
 
 android {
     namespace = "com.elnino.host"
     // Use API 36 until Android 17 (API 37) SDK platform is installed in SDK Manager.
     compileSdk = 36
+    ndkVersion = "27.2.12479018"
 
     defaultConfig {
         applicationId = "com.elnino.host"
         minSdk = 26 // Android 8.0 Oreo
         targetSdk = 36
-        versionCode = 2
-        versionName = "2.0.0"
+        versionCode = 3
+        versionName = "2.1.0"
 
         buildConfigField("boolean", "IS_STUB_BUILD", isStubBuild.toString())
         buildConfigField("boolean", "ALLOW_STUB_BUILD", allowStubBuild.toString())
+        buildConfigField("String", "ELNINO_DEFAULT_ENTRY_FILE", "\\"\$defaultEntryFile\\"")
 
         ndk {
-            // Target OnePlus 13R ARM64 exclusively.
+            // Standalone ARM64-only APK targeting OnePlus 13R.
             abiFilters += listOf("arm64-v8a")
         }
 
@@ -153,9 +178,27 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(keystorePath!!)
+                storePassword = keystorePassword
+                keyAlias = keyAliasEnv
+                keyPassword = keyPasswordEnv
+                enableV1Signing = false
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            isShrinkResources = false
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -193,6 +236,40 @@ android {
             )
         }
     }
+
+    androidResources {
+        // Keep JS, cert, and payload files intact without accidental re-compression surprises.
+        noCompress += listOf("pem", "key", "crt", "bin", "wasm", "gz")
+    }
+}
+
+// Fail fast on release builds if embedded Node.js or the original ElNino entry file is missing.
+val verifyStandaloneReleaseInputs = tasks.register("verifyStandaloneReleaseInputs") {
+    group = "verification"
+    description = "Verifies ARM64 libnode.so, Node headers, and packaged original ElNino entry file before release build."
+    doLast {
+        if (allowStubBuild) {
+            throw GradleException(
+                "Refusing to build a release APK with elnino.allowStubBuild=true. " +
+                    "A standalone release must embed real ARM64 libnode.so."
+            )
+        }
+        val missing = mutableListOf<String>()
+        if (!libNodeSoFile.exists()) missing += libNodeSoFile.path
+        if (!nodeHeaderFile.exists()) missing += nodeHeaderFile.path
+        if (!packagedEntryFile.exists()) missing += packagedEntryFile.path
+        if (missing.isNotEmpty()) {
+            throw GradleException(
+                "Standalone release APK aborted — missing required packaged files:\\n" +
+                    missing.joinToString("\\n") { "  - \$it" } +
+                    "\\nSee BUILD_INSTRUCTIONS.md for exact setup steps."
+            )
+        }
+    }
+}
+
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    dependsOn(verifyStandaloneReleaseInputs)
 }
 
 // Kotlin 2.1 compilerOptions MUST live outside the android { } block.
